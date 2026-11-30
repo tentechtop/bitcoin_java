@@ -31,6 +31,14 @@ public class RocksDb implements DataBase, AutoCloseable {
     }
 
     /**
+     * Count-based cache limits are unsafe for block bodies and other values whose
+     * size can vary by orders of magnitude. Keep small metadata hot while
+     * preventing a handful of large values from consuming an unbounded heap
+     * budget. Larger values remain fully available from RocksDB.
+     */
+    private static final int MAX_CACHED_VALUE_BYTES = 256 * 1024;
+
+    /**
      * 高写入吞吐量（区块、交易等高频写入）；
      * 不可篡改性（数据一旦写入不轻易删除，仅追加）；
      * 范围查询高效（如按区块高度、时间范围查询）；
@@ -111,11 +119,15 @@ public class RocksDb implements DataBase, AutoCloseable {
         return value == null ? null : value.clone();
     }
 
+    private static boolean cacheable(byte[] value) {
+        return value != null && value.length <= MAX_CACHED_VALUE_BYTES;
+    }
+
     private void applyCacheChanges(List<DbOperation> operations) {
         for (DbOperation operation : operations) {
             Cache<String, byte[]> cache = cacheFor(operation.table);
             String key = cacheKey(operation.key);
-            if (operation.type == DbOperation.OpType.DELETE || operation.value == null) {
+            if (operation.type == DbOperation.OpType.DELETE || !cacheable(operation.value)) {
                 cache.invalidate(key);
             } else {
                 cache.put(key, copy(operation.value));
@@ -304,7 +316,12 @@ public class RocksDb implements DataBase, AutoCloseable {
             try (WriteOptions options = new WriteOptions().setSync(syncWrites).setDisableWAL(false)) {
                 db.put(cfHandle, options, key, value);
             }
-            cacheFor(table).put(cacheKey(key), copy(value));
+            Cache<String, byte[]> cache = cacheFor(table);
+            if (cacheable(value)) {
+                cache.put(cacheKey(key), copy(value));
+            } else {
+                cache.invalidate(cacheKey(key));
+            }
         } catch (RocksDBException e) {
             log.error("插入数据失败, table={}", table, e);
             throw new IllegalStateException("插入数据失败", e);
@@ -359,8 +376,10 @@ public class RocksDb implements DataBase, AutoCloseable {
                 return copy(cached);
             }
             byte[] value = db.get(cfHandle, key);
-            if (value != null) {
+            if (cacheable(value)) {
                 cache.put(cacheKey, copy(value));
+            } else {
+                cache.invalidate(cacheKey);
             }
             return copy(value);
         } catch (RocksDBException e) {
@@ -431,7 +450,11 @@ public class RocksDb implements DataBase, AutoCloseable {
             db.write(writeOptions, writeBatch);
             Cache<String, byte[]> cache = cacheFor(table);
             for (int i = 0; i < keys.length; i++) {
-                cache.put(cacheKey(keys[i]), copy(values[i]));
+                if (cacheable(values[i])) {
+                    cache.put(cacheKey(keys[i]), copy(values[i]));
+                } else {
+                    cache.invalidate(cacheKey(keys[i]));
+                }
             }
         } catch (RocksDBException e) {
             log.error("批量插入失败, table={}", table, e);
@@ -519,8 +542,10 @@ public class RocksDb implements DataBase, AutoCloseable {
                     byte[] value = db.get(cfHandle, readOptions, keys[index]);
                     byte[] result = copy(value);
                     results.set(index, result);
-                    if (result != null) {
+                    if (cacheable(result)) {
                         cache.put(cacheKey(keys[index]), copy(result));
+                    } else {
+                        cache.invalidate(cacheKey(keys[index]));
                     }
                 }
                 return results.toArray(new byte[0][]);
@@ -1233,7 +1258,7 @@ public class RocksDb implements DataBase, AutoCloseable {
                 String cacheKey = cacheKey(key);
                 cache.invalidate(cacheKey);
                 byte[] value = get(table, key);
-                if (value == null) {
+                if (!cacheable(value)) {
                     cache.invalidate(cacheKey);
                 } else {
                     cache.put(cacheKey, copy(value));
@@ -1244,7 +1269,9 @@ public class RocksDb implements DataBase, AutoCloseable {
             Cache<String, byte[]> cache = cacheFor(table);
             cache.invalidateAll();
             iterate(table, (storedKey, value) -> {
-                cache.put(cacheKey(storedKey), copy(value));
+                if (cacheable(value)) {
+                    cache.put(cacheKey(storedKey), copy(value));
+                }
                 return true;
             });
         } finally {

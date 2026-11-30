@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -66,6 +67,25 @@ public class QuicConstants {
 
     public static int getQueueSize() {
         return MSG_QUEUE.size();
+    }
+
+    /**
+     * Clears process-local transport state during application shutdown or an
+     * embedded context restart.  These caches and the decoded-message queue are
+     * static so leaving them populated would retain stale futures and peer
+     * messages across the next transport lifecycle.
+     */
+    public static void clearTransientState() {
+        CancellationException shutdown = new CancellationException("transport is shutting down");
+        MSG_RESPONSE_FUTURECACHE.asMap().values().forEach(future -> future.completeExceptionally(shutdown));
+        BYTE_RESPONSE_FUTURECACHE.asMap().values().forEach(future -> future.completeExceptionally(shutdown));
+        MSG_RESPONSE_FUTURECACHE.invalidateAll();
+        BYTE_RESPONSE_FUTURECACHE.invalidateAll();
+        MSG_EXPECTED_CONNECTIONS.invalidateAll();
+        EXIST_RESOURCE_CACHE.invalidateAll();
+        List<QuicMsg> discarded = new ArrayList<>();
+        MSG_QUEUE.drainTo(discarded);
+        discarded.forEach(QuicConstants::released);
     }
 
     /** 非阻塞取出最多 16 条消息，并归还相应的队列预算。 */

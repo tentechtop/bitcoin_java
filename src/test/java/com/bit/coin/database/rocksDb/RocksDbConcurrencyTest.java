@@ -124,6 +124,18 @@ class RocksDbConcurrencyTest {
     }
 
     @Test
+    void largeValuesRemainAvailableWithoutBeingPinnedInHeapCache() {
+        byte[] key = { 30 };
+        byte[] largeValue = new byte[256 * 1024 + 1];
+        largeValue[0] = 42;
+
+        database.insert(TABLE, key, largeValue);
+
+        assertArrayEquals(largeValue, database.get(TABLE, key));
+        assertNull(database.getTableCaches().get(TABLE).getIfPresent(bytesToHex(key)));
+    }
+
+    @Test
     void cachePolicyAndRefreshValidateArguments() {
         assertThrows(IllegalArgumentException.class, () -> database.setCachePolicy(TABLE, -1, 10));
         assertThrows(IllegalArgumentException.class, () -> database.setCachePolicy(TABLE, 0, 0));

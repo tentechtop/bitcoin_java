@@ -296,6 +296,7 @@ public class QuicConnectionManager {
         PEER_REQUEST_LIMIT.invalidateAll();
         IP_BLACKLIST.invalidateAll();
         clearAllConnections();
+        QuicConstants.clearTransientState();
         ROUTING_TABLE_REF = null;
         CHAIN_REF = null;
     }

@@ -99,4 +99,20 @@ class QuicMessageDispatchTest {
         wire[1] = 2;
         assertThrows(IOException.class, () -> QuicMsg.fromWire(CONNECTION_ID, 1, wire));
     }
+
+    @Test
+    void transportShutdownClearsStaticQueuesAndCompletesPendingRequests() {
+        String id = bytesToHex(new byte[16]);
+        CompletableFuture<P2PMessage> response = new CompletableFuture<>();
+        QuicConstants.MSG_EXPECTED_CONNECTIONS.put(id, CONNECTION_ID);
+        QuicConstants.MSG_RESPONSE_FUTURECACHE.put(id, response);
+
+        QuicConstants.clearTransientState();
+
+        assertTrue(response.isCompletedExceptionally());
+        assertNull(QuicConstants.MSG_EXPECTED_CONNECTIONS.getIfPresent(id));
+        assertNull(QuicConstants.MSG_RESPONSE_FUTURECACHE.getIfPresent(id));
+        assertEquals(0, QuicConstants.getQueueSize());
+        assertEquals(0, QuicConstants.queuedBytes());
+    }
 }
