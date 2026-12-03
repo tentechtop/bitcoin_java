@@ -2,23 +2,41 @@ package com.bit.coin.p2p.production;
 
 import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.peer.Peer;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.function.Supplier;
 
+@Component
 public final class P2PSelfNode {
 
-    private P2PSelfNode() {}
+    private final Supplier<Peer> selfPeerSupplier;
 
-    public static boolean isSelfAddress(P2PAddress address) {
+    @Autowired
+    public P2PSelfNode(SystemConfig systemConfig) {
+        this(Objects.requireNonNull(systemConfig, "systemConfig")::getSelfPeer);
+    }
+
+    public P2PSelfNode(Supplier<Peer> selfPeerSupplier) {
+        this.selfPeerSupplier = Objects.requireNonNull(selfPeerSupplier, "selfPeerSupplier");
+    }
+
+    public static P2PSelfNode of(Peer selfPeer) {
+        return new P2PSelfNode(() -> selfPeer);
+    }
+
+    public boolean isSelfAddress(P2PAddress address) {
         return address != null
                 && (isSelfPeerId(address.peerIdHex()) || isSelfEndpoint(address.ipAddress(), address.port()));
     }
 
-    public static boolean isSelfPeerId(String peerId) {
+    public boolean isSelfPeerId(String peerId) {
         String selfPeerId = selfPeerIdHex();
         if (selfPeerId == null || peerId == null || peerId.isBlank()) {
             return false;
@@ -30,24 +48,24 @@ public final class P2PSelfNode {
         }
     }
 
-    public static boolean isSelfPeerId(byte[] peerId) {
-        Peer self = SystemConfig.SelfPeer;
+    public boolean isSelfPeerId(byte[] peerId) {
+        Peer self = selfPeerSupplier.get();
         return self != null
                 && self.getId() != null
                 && peerId != null
                 && Arrays.equals(self.getId(), peerId);
     }
 
-    public static boolean isSelfEndpoint(String ipAddress, int port) {
-        Peer self = SystemConfig.SelfPeer;
+    public boolean isSelfEndpoint(String ipAddress, int port) {
+        Peer self = selfPeerSupplier.get();
         if (self == null || port <= 0 || self.getPort() != port) {
             return false;
         }
         return isLocalAddress(ipAddress) || sameAddress(ipAddress, self.getAddress());
     }
 
-    public static String selfPeerIdHex() {
-        Peer self = SystemConfig.SelfPeer;
+    public String selfPeerIdHex() {
+        Peer self = selfPeerSupplier.get();
         if (self == null || self.getId() == null) {
             return null;
         }

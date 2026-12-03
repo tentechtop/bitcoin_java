@@ -7,12 +7,10 @@ import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-import static com.bit.coin.utils.ECCWithAESGCM.aesGcmEncrypt;
-import static com.bit.coin.utils.ECCWithAESGCM.deriveAesKey;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,28 +30,40 @@ class QuicConnectionReceiveFailureTest {
     }
 
     @Test
-    void decryptFailureIsRecordedAndDoesNotMarkDataAsReceived() throws Exception {
-        QuicConstants.drainAllMsg();
-        byte[] sharedSecret = new byte[32];
-        Arrays.fill(sharedSecret, (byte) 7);
-        byte[] encrypted = aesGcmEncrypt(deriveAesKey(sharedSecret), "hello".getBytes(StandardCharsets.UTF_8));
-        encrypted[encrypted.length - 1] ^= 1;
+    void malformedWirePayloadIsRecordedAndReleasesConnectionAfterThreshold() {
+        byte[] malformed = "not-a-valid-p2p-message".getBytes(StandardCharsets.UTF_8);
 
-        QuicConnection connection = new QuicConnection();
+        P2PTransferErrorEvents errorEvents = new P2PTransferErrorEvents();
+        TransportMemoryBudget budget = new TransportMemoryBudget();
+        QuicConnection connection = new QuicConnection(null, new QuicTransportState(), budget, errorEvents);
         connection.setPeerId("peer-a");
         connection.setConnectionId(1L);
         connection.setRemoteAddress(REMOTE);
-        connection.setSharedSecret(sharedSecret);
 
         List<P2PTransferErrorRecord> records = new CopyOnWriteArrayList<>();
-        try (AutoCloseable ignored = P2PTransferErrorEvents.subscribe(records::add)) {
-            connection.handleFrame(ReceiveQuicDataTest.dataFrame(1L, 2L, 0, 1, encrypted));
+        try (AutoCloseable ignored = errorEvents.subscribe(records::add)) {
+            connection.handleFrame(ReceiveQuicDataTest.dataFrame(1L, 2L, 0, 1, malformed));
+            assertFalse(connection.isExpired());
+            assertFalse(connection.getReceiveMap().containsKey(2L));
+
+            // Third malformed payload triggers automatic connection release outside receiverLock
+            connection.handleFrame(ReceiveQuicDataTest.dataFrame(1L, 3L, 0, 1, malformed));
+            connection.handleFrame(ReceiveQuicDataTest.dataFrame(1L, 4L, 0, 1, malformed));
+            assertTrue(connection.isExpired());
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        } finally {
+            connection.release();
         }
 
-        assertFalse(connection.getReceiveMap().containsKey(2L));
+        assertEqualsZero(budget.reservedBytes());
         assertTrue(records.stream().anyMatch(record -> record.errorCode() == P2PErrorCode.RECEIVE_DECRYPT_FAILED
                 && record.dataId() == 2L
                 && record.connectionId() == 1L
                 && "peer-a".equals(record.peerId())));
+    }
+
+    private static void assertEqualsZero(long value) {
+        assertTrue(value == 0L, "Expected zero reserved bytes, got " + value);
     }
 }

@@ -14,15 +14,11 @@ import java.util.concurrent.ConcurrentHashMap;
 @Component
 public class ProtocolRegistry {
 
-    // 单例模式（P2P节点全局唯一）
-    private static final ProtocolRegistry INSTANCE = new ProtocolRegistry();
-
     // 存储协议枚举 → 处理器的映射（线程安全）
     @Getter
     private final Map<ProtocolEnum, ProtocolHandler> handlerMap = new ConcurrentHashMap<>();
 
-    // 私有构造器（单例）
-    private ProtocolRegistry() {}
+    public ProtocolRegistry() {}
 
     // ========== 注册方法（核心：按返回值类型区分注册） ==========
     /**
@@ -89,11 +85,6 @@ public class ProtocolRegistry {
     public byte[] handleByProtocol(String protocol, P2PMessage requestParams) throws Exception {
         ProtocolEnum protocolEnum = ProtocolEnum.fromProtocol(protocol);
         return handle(protocolEnum, requestParams);
-    }
-
-    // 获取单例实例
-    public static ProtocolRegistry getInstance() {
-        return INSTANCE;
     }
 
 }

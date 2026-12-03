@@ -24,10 +24,11 @@ public class NodeInfoApi {
     public Map<String, Object> info() {
         var tip = chain.getMainTipSnapshot();
         var params = config.getParams();
+        var selfPeer = config.getSelfPeer();
         return Map.ofEntries(Map.entry("network", params.getName()),
                 Map.entry("consensusRevision", ConsensusRules.REVISION),
-                Map.entry("peerId", org.bitcoinj.base.Base58.encode(SystemConfig.SelfPeer.getId())),
-                Map.entry("p2pPort", SystemConfig.SelfPeer.getPort()), Map.entry("rpcPort", params.getRpcPort()),
+                Map.entry("peerId", org.bitcoinj.base.Base58.encode(selfPeer.getId())),
+                Map.entry("p2pPort", selfPeer.getPort()), Map.entry("rpcPort", params.getRpcPort()),
                 Map.entry("networkMagic", SerializeUtils.bytesToHex(params.getNetworkMagic())),
                 Map.entry("coinbaseMaturity", params.getCoinbaseMaturity()),
                 Map.entry("subsidyHalvingInterval", params.getSubsidyReductionInterval()),

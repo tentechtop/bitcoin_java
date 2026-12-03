@@ -547,24 +547,24 @@
                     <div class="api-card">
                         <div class="api-name">查询地址交易列表</div>
                         <div class="api-method get">GET</div>
-                        <div class="api-path">/chain/getTxListByAddres</div>
+                        <div class="api-path">/chain/getTxListByAddress</div>
                         <div class="input-group">
                             <label>地址</label>
                             <input type="text" id="txListAddress" placeholder="输入地址">
                         </div>
-                        <button class="btn" onclick="callApi('getTxListByAddres', {address: getVal('txListAddress')}, this)">查询交易列表</button>
+                        <button class="btn" onclick="callApi('getTxListByAddress', {address: getVal('txListAddress')}, this)">查询交易列表</button>
                         <div class="result-area"></div>
                     </div>
 
                     <div class="api-card">
                         <div class="api-name">查询交易池中的交易</div>
                         <div class="api-method get">GET</div>
-                        <div class="api-path">/chain/getTxListByAddresInPool</div>
+                        <div class="api-path">/chain/getTxListByAddressInPool</div>
                         <div class="input-group">
                             <label>地址</label>
                             <input type="text" id="poolTxAddress" placeholder="输入地址">
                         </div>
-                        <button class="btn" onclick="callApi('getTxListByAddresInPool', {address: getVal('poolTxAddress')}, this)">查询交易池</button>
+                        <button class="btn" onclick="callApi('getTxListByAddressInPool', {address: getVal('poolTxAddress')}, this)">查询交易池</button>
                         <div class="result-area"></div>
                     </div>
                 </div>
@@ -587,20 +587,20 @@
                     <div class="api-card">
                         <div class="api-name">挖掘一个区块</div>
                         <div class="api-method post">POST</div>
-                        <div class="api-path">/chain/mingOneBlock</div>
-                        <button class="btn" onclick="callApi('mingOneBlock', null, this)">挖掘单个区块</button>
+                        <div class="api-path">/chain/mineOneBlock</div>
+                        <button class="btn" onclick="callApi('mineOneBlock', null, this)">挖掘单个区块</button>
                         <div class="result-area"></div>
                     </div>
 
                     <div class="api-card">
                         <div class="api-name">挖掘指定数量区块</div>
                         <div class="api-method post">POST</div>
-                        <div class="api-path">/chain/mingOneBlockByCount</div>
+                        <div class="api-path">/chain/mineOneBlockByCount</div>
                         <div class="input-group">
                             <label>区块数量</label>
                             <input type="number" id="mineCount" value="5">
                         </div>
-                        <button class="btn" onclick="callApi('mingOneBlockByCount', {count: getVal('mineCount')}, this)">挖掘多个区块</button>
+                        <button class="btn" onclick="callApi('mineOneBlockByCount', {count: getVal('mineCount')}, this)">挖掘多个区块</button>
                         <div class="result-area"></div>
                     </div>
                 </div>
@@ -615,8 +615,8 @@
                     <div class="api-card">
                         <div class="api-name">获取最新区块</div>
                         <div class="api-method get">GET</div>
-                        <div class="api-path">/chain/getLatestBlcok</div>
-                        <button class="btn" onclick="callApi('getLatestBlcok', null, this)">获取最新区块</button>
+                        <div class="api-path">/chain/getLatestBlock</div>
+                        <button class="btn" onclick="callApi('getLatestBlock', null, this)">获取最新区块</button>
                         <div class="result-area"></div>
                     </div>
 
@@ -667,8 +667,8 @@
                     <div class="api-card">
                         <div class="api-name">获取本地路标</div>
                         <div class="api-method get">GET</div>
-                        <div class="api-path">/chain/getLoclRoadMark</div>
-                        <button class="btn" onclick="callApi('getLoclRoadMark', null, this)">获取本地路标</button>
+                        <div class="api-path">/chain/getLocalRoadMark</div>
+                        <button class="btn" onclick="callApi('getLocalRoadMark', null, this)">获取本地路标</button>
                         <div class="result-area"></div>
                     </div>
 
@@ -795,7 +795,7 @@
                 showApiError(resultArea, '区块高度不能小于 0');
                 return;
             }
-            if (apiName === 'mingOneBlockByCount' && (!Number.isInteger(Number(params.count)) || Number(params.count) < 1 || Number(params.count) > 100)) {
+            if (apiName === 'mineOneBlockByCount' && (!Number.isInteger(Number(params.count)) || Number(params.count) < 1 || Number(params.count) > 100)) {
                 showApiError(resultArea, '挖矿数量必须是 1 到 100 之间的整数');
                 return;
             }

@@ -23,14 +23,24 @@ public class ProductionP2PService {
     private final P2PTransportGateway transportGateway;
     private final P2PBlacklist blacklist;
     private final P2PTransferErrorTracker errorTracker;
+    private final P2PSelfNode selfNode;
     private final ConcurrentHashMap<String, NodeState> nodes = new ConcurrentHashMap<>();
 
+    @org.springframework.beans.factory.annotation.Autowired
     public ProductionP2PService(P2PTransportGateway transportGateway,
             P2PBlacklist blacklist,
-            P2PTransferErrorTracker errorTracker) {
+            P2PTransferErrorTracker errorTracker,
+            P2PSelfNode selfNode) {
         this.transportGateway = transportGateway;
         this.blacklist = blacklist;
         this.errorTracker = errorTracker;
+        this.selfNode = selfNode == null ? P2PSelfNode.of(null) : selfNode;
+    }
+
+    ProductionP2PService(P2PTransportGateway transportGateway,
+            P2PBlacklist blacklist,
+            P2PTransferErrorTracker errorTracker) {
+        this(transportGateway, blacklist, errorTracker, P2PSelfNode.of(null));
     }
 
     public P2PConnectResult connect(String rawAddress) {
@@ -49,7 +59,7 @@ public class ProductionP2PService {
             return P2PConnectResult.failure(P2PNodeStatus.FAILED, "", e.getMessage());
         }
 
-        if (P2PSelfNode.isSelfAddress(address)) {
+        if (selfNode.isSelfAddress(address)) {
             String message = "cannot connect to self node: " + address.endpointKey();
             nodes.remove(address.peerIdHex());
             errorTracker.record(P2PTransferErrorRecord.now(
@@ -203,7 +213,7 @@ public class ProductionP2PService {
         Map<String, QuicConnectionStats> latestStats = refreshTransportStats();
         List<P2PNodeSnapshot> snapshots = new ArrayList<>();
         for (NodeState state : nodes.values()) {
-            if (P2PSelfNode.isSelfPeerId(state.peerId) || P2PSelfNode.isSelfEndpoint(state.ipAddress, state.port)) {
+            if (selfNode.isSelfPeerId(state.peerId) || selfNode.isSelfEndpoint(state.ipAddress, state.port)) {
                 nodes.remove(state.peerId);
                 continue;
             }
@@ -215,7 +225,7 @@ public class ProductionP2PService {
 
     public Optional<P2PNodeSnapshot> nodeSnapshot(String peerId) {
         String peerIdHex = P2PAddressValidator.normalizePeerId(peerId);
-        if (P2PSelfNode.isSelfPeerId(peerIdHex)) {
+        if (selfNode.isSelfPeerId(peerIdHex)) {
             nodes.remove(peerIdHex);
             return Optional.empty();
         }
@@ -224,7 +234,7 @@ public class ProductionP2PService {
         if (state == null) {
             return Optional.empty();
         }
-        if (P2PSelfNode.isSelfEndpoint(state.ipAddress, state.port)) {
+        if (selfNode.isSelfEndpoint(state.ipAddress, state.port)) {
             nodes.remove(peerIdHex);
             return Optional.empty();
         }
@@ -259,7 +269,7 @@ public class ProductionP2PService {
                 continue;
             }
             String peerId = normalizeStatsPeerId(stats.peerId());
-            if (P2PSelfNode.isSelfPeerId(peerId)) {
+            if (selfNode.isSelfPeerId(peerId)) {
                 nodes.remove(peerId);
                 try {
                     transportGateway.disconnect(peerId);

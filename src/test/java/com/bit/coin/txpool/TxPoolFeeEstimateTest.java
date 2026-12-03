@@ -35,9 +35,8 @@ class TxPoolFeeEstimateTest {
 
     @Test
     void confirmedTransactionsCreateHistoryForSingleAndRecommendedQuotes() {
-        FeeEstimate.reorg(-1, Integer.MAX_VALUE);
         for (int i = 0; i < 5; i++) {
-            FeeEstimate.recordConfirmed(100, 101, 1_000, 100);
+            pool.getFeeEstimate().recordConfirmed(100, 101, 1_000, 100);
         }
         var single = pool.estimateFee(1, 250);
         assertEquals(0, single.sampleCount());
@@ -49,7 +48,6 @@ class TxPoolFeeEstimateTest {
 
     @Test
     void transactionEstimateUsesWireSizeWithoutResolvingUtxosOrMutatingTheTransaction() throws Exception {
-        FeeEstimate.reorg(-1, Integer.MAX_VALUE);
         Transaction tx = transaction(0, TxInput.SCRIPT_SIG_LENGTH);
         tx.setFee(777);
         long quotedFee = pool.estimateTxFee(tx);
@@ -62,7 +60,6 @@ class TxPoolFeeEstimateTest {
     @Test
     @SuppressWarnings("unchecked")
     void estimateReadsTheFullPoolBeyondTheHundredTransactionListingLimit() {
-        FeeEstimate.reorg(-1, Integer.MAX_VALUE);
         Map<String, Transaction> entries = (Map<String, Transaction>) ReflectionTestUtils.getField(pool, "mempool");
         assertNotNull(entries);
         // 直接填充交易池以构造所需规模的测试数据，省去入池检查和签名验证。
@@ -80,7 +77,7 @@ class TxPoolFeeEstimateTest {
                 tx -> TransactionStatusResolver.hasLifecycle(tx.getStatus(), TransactionStatusResolver.IN_POOL)));
 
         entries.clear();
-        FeeEstimate.reorg(-1, Integer.MAX_VALUE);
+        pool.getFeeEstimate().reorg(-1, Integer.MAX_VALUE);
         assertEquals(1, pool.estimateFee(1, 250).feeRate());
     }
 

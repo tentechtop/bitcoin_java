@@ -4,7 +4,7 @@
     // 调用方未指定方法时，这些会改变节点状态的接口默认使用 POST。
     const writes = new Set([
         '/chain/startSync', '/chain/sync/start', '/chain/sync/startHeadersFirst', '/chain/startSyncHeadersFirst',
-        '/chain/startMining', '/chain/stopMining', '/chain/mingOneBlock', '/chain/mingOneBlockByCount',
+        '/chain/startMining', '/chain/stopMining', '/chain/mineOneBlock', '/chain/mineOneBlockByCount',
         '/chain/broadcastResource', '/chain/broadcastTxPool', '/p2p/connect', '/p2p/disconnect',
         '/peer/queryNode', '/peer/findNode', '/peer/dht/refresh', '/peer/dht/shareHints'
     ]);

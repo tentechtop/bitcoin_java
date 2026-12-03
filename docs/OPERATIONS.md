@@ -70,7 +70,7 @@ Invoke-RestMethod http://127.0.0.1:18333/node/info -Headers @{Authorization="Bea
 
 ## HTTP 接口行为
 
-只读令牌可读取状态、指标及提交已经签名的交易。管理操作需要管理员令牌及 POST，例如 `/chain/startMining`、`/chain/stopMining`、`/chain/mingOneBlock`、`/chain/mingOneBlockByCount?count=1`、`/p2p/connect?addr=...`、`/chain/sync/startHeadersFirst`。挖矿前必须配置收益公钥。
+只读令牌可读取状态、指标及提交已经签名的交易。管理操作需要管理员令牌及 POST，例如 `/chain/startMining`、`/chain/stopMining`、`/chain/mineOneBlock`、`/chain/mineOneBlockByCount?count=1`、`/p2p/connect?addr=...`、`/chain/sync/startHeadersFirst`。挖矿前必须配置收益公钥。
 
 推荐广播接口：
 

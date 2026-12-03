@@ -71,32 +71,30 @@ __device__ void sha256(uint8_t *data, int len, uint8_t *hash) {
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     };
 
-    int numBlocks = (len + 8 + 63) / 64;  // 计算需要的512位块数
+    int numBlocks = (len + 9 + 63) / 64;  // 计算需要的512位块数（至少预留1字节0x80与8字节长度）
     uint8_t block[64];                    // 单个块缓冲区
 
     for (int b = 0; b < numBlocks; b++) {
         memset(block, 0, 64);  // 初始化块
 
         // 复制数据到块
-        int copyLen = len - b * 64;
+        int offset = b * 64;
+        int copyLen = len - offset;
         if (copyLen > 0) {
             if (copyLen > 64) copyLen = 64;
-            memcpy(block, data + b * 64, copyLen);
+            memcpy(block, data + offset, copyLen);
         }
 
-        // 填充（最后一个块）
-        if (b == numBlocks - 1) {
-            // 添加0x80标记
-            if (copyLen < 64) {
-                block[copyLen] = 0x80;
-            }
+        // 在数据末尾紧邻位置写入 0x80
+        if (offset <= len && len < offset + 64) {
+            block[len - offset] = 0x80;
+        }
 
-            // 填充长度（单位为比特）
-            if (64 - copyLen >= 9) {  // 确保有空间存放8字节长度
-                uint64_t bitsLen = (uint64_t)len * 8;
-                for (int i = 0; i < 8; i++) {
-                    block[64 - 8 + i] = (bitsLen >> (8 * (7 - i))) & 0xff;
-                }
+        // 在最后一个块末尾写入64位大端比特长度
+        if (b == numBlocks - 1) {
+            uint64_t bitsLen = (uint64_t)len * 8ULL;
+            for (int i = 0; i < 8; i++) {
+                block[64 - 8 + i] = (uint8_t)((bitsLen >> (8 * (7 - i))) & 0xff);
             }
         }
 
@@ -167,37 +165,29 @@ __device__ bool isHashValid(uint8_t *hash, uint8_t *target) {
     return true;  // 相等，有效
 }
 
-// 内核函数：处理序列化的区块头和nonce范围
+// 内核函数：处理序列化的区块头和nonce范围（调用前由主机端清零 devResult，避免跨block初始化竞态）
 extern "C" __global__ void findValidNonceGPU(
     uint8_t *serializedHeader,  // 序列化的区块头（80字节）
-    uint32_t startNonce,        // 起始nonce
-    uint32_t endNonce           // 结束nonce
+    uint32_t startNonce,        // 起始nonce（含）
+    uint32_t endNonce           // 结束nonce（含）
 ) {
-    // 初始化结果（仅第一个线程执行）
-    if (threadIdx.x == 0 && blockIdx.x == 0) {
-        devResult.found = 0;
-        devResult.nonce = endNonce;  // 默认最后一个nonce
-        memset(devResult.hash, 0, 32);
-    }
-    __syncthreads();  // 等待初始化完成
+    if (startNonce > endNonce) return;
 
-    // 计算全局线程ID
-    uint32_t globalId = blockIdx.x * blockDim.x + threadIdx.x;
-    uint32_t totalThreads = gridDim.x * blockDim.x;
+    // 使用64位无符号范围运算，避免 0..0xFFFFFFFF 区间产生32位溢出或死循环
+    uint64_t globalId = (uint64_t)blockIdx.x * (uint64_t)blockDim.x + (uint64_t)threadIdx.x;
+    uint64_t totalThreads = (uint64_t)gridDim.x * (uint64_t)blockDim.x;
+    if (totalThreads == 0ULL) return;
 
     // 若已找到有效结果，直接返回
-    if (devResult.found) return;
+    if (*(volatile int *)&devResult.found != 0) return;
 
-    // 计算当前线程负责的nonce范围
-    uint32_t nonceRange = endNonce - startNonce + 1;
-    // 这里计算每个线程负责的连续 nonce 数，最后一段截到 endNonce。
-    uint32_t threadsPerNonce = (nonceRange + totalThreads - 1) / totalThreads;  // 向上取整
-    uint32_t threadStart = startNonce + globalId * threadsPerNonce;
-    uint32_t threadEnd = threadStart + threadsPerNonce - 1;
-    if (threadEnd > endNonce) threadEnd = endNonce;
+    uint64_t nonceRange = (uint64_t)endNonce - (uint64_t)startNonce + 1ULL;
+    uint64_t noncesPerThread = (nonceRange + totalThreads - 1ULL) / totalThreads;
+    uint64_t threadStart = (uint64_t)startNonce + globalId * noncesPerThread;
+    if (threadStart > (uint64_t)endNonce) return;
 
-    // 若线程负责的范围无效，返回
-    if (threadStart > endNonce) return;
+    uint64_t threadEnd = threadStart + noncesPerThread - 1ULL;
+    if (threadEnd > (uint64_t)endNonce) threadEnd = (uint64_t)endNonce;
 
     // 准备计算资源
     uint8_t headerCopy[80];  // 复制区块头（避免多线程冲突）
@@ -214,46 +204,34 @@ extern "C" __global__ void findValidNonceGPU(
 
     // 临时变量
     uint8_t hash1[32], hash2[32];  // 双重哈希结果
-    uint32_t currentNonce;
 
     // 遍历线程负责的nonce范围
-    for (currentNonce = threadStart; currentNonce <= threadEnd; currentNonce++) {
-        // 若已找到结果，退出循环
-        if (devResult.found) break;
+    for (uint64_t n = threadStart; n <= threadEnd; n++) {
+        // 使用 volatile 读取，避免编译器将全局标志缓存到寄存器导致无法提前退出
+        if (*(volatile int *)&devResult.found != 0) break;
+
+        uint32_t currentNonce = (uint32_t)n;
 
         // 更新区块头中的nonce（最后4字节，小端存储）
-        headerCopy[76] = (currentNonce >> 0) & 0xFF;  // nonce第1字节（小端）
-        headerCopy[77] = (currentNonce >> 8) & 0xFF;   // nonce第2字节
-        headerCopy[78] = (currentNonce >> 16) & 0xFF;  // nonce第3字节
-        headerCopy[79] = (currentNonce >> 24) & 0xFF;  // nonce第4字节
+        headerCopy[76] = (uint8_t)((currentNonce >> 0) & 0xFF);
+        headerCopy[77] = (uint8_t)((currentNonce >> 8) & 0xFF);
+        headerCopy[78] = (uint8_t)((currentNonce >> 16) & 0xFF);
+        headerCopy[79] = (uint8_t)((currentNonce >> 24) & 0xFF);
 
         // 双重SHA-256计算
         sha256(headerCopy, 80, hash1);  // 第一次哈希
         sha256(hash1, 32, hash2);       // 第二次哈希
-        // 新增：反转哈希字节序，与CPU端保持一致
-        reverseBytes(hash2, 32);  // 将双 SHA-256 的摘要反转为与目标值相同的比较顺序。
+        reverseBytes(hash2, 32);        // 反转为与大端目标值一致的比较顺序
 
         // 检查哈希是否有效
         if (isHashValid(hash2, target)) {
-            // 原子操作：确保只有第一个找到的结果被记录
-            int expected = 0;
-            if (atomicCAS(&devResult.found, expected, 1) == expected) {
+            // 原子抢占：仅首个命中线程写入 nonce 与 hash，未命中线程不再改写 devResult
+            if (atomicCAS(&devResult.found, 0, 1) == 0) {
                 devResult.nonce = currentNonce;
                 memcpy(devResult.hash, hash2, 32);
+                __threadfence();
             }
-            break;  // 找到后退出循环
-        }
-    }
-
-    // 记录最后尝试的nonce和哈希（仅当未找到有效结果时）
-    if (!devResult.found && currentNonce == threadEnd + 1) {
-        // 原子操作：确保最后一个nonce被正确记录（取最大的nonce）
-        atomicMax((uint32_t*)&devResult.nonce, currentNonce - 1);
-        // 仅最后一个线程更新哈希（确保是最后一个nonce的哈希）
-        if (globalId == totalThreads - 1) {
-            sha256(headerCopy, 80, hash1);
-            sha256(hash1, 32, hash2);
-            memcpy(devResult.hash, hash2, 32);
+            break;
         }
     }
 }
@@ -267,25 +245,17 @@ extern "C" void launchMining(
     int blockSize,          // 线程块大小
     int gridSize            // 网格大小
 ) {
-    // 设备端变量
-    uint8_t *d_header;
-    MiningResult *d_result;
+    uint8_t *d_header = NULL;
+    MiningResult zeroResult;
+    memset(&zeroResult, 0, sizeof(MiningResult));
 
-    // 分配设备内存
     cudaMalloc(&d_header, 80);  // 区块头固定80字节
-    cudaMalloc(&d_result, sizeof(MiningResult));
-
-    // 复制区块头到设备
     cudaMemcpy(d_header, hostHeader, 80, cudaMemcpyHostToDevice);
+    cudaMemcpyToSymbol(devResult, &zeroResult, sizeof(MiningResult));
 
-    // 启动内核
     findValidNonceGPU<<<gridSize, blockSize>>>(d_header, startNonce, endNonce);
-    cudaDeviceSynchronize();  // 等待内核执行完成
+    cudaDeviceSynchronize();
 
-    // 复制结果到主机
     cudaMemcpyFromSymbol(hostResult, devResult, sizeof(MiningResult));
-
-    // 释放设备内存
     cudaFree(d_header);
-    cudaFree(d_result);
 }

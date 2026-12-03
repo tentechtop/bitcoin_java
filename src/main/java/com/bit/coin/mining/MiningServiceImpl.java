@@ -2,13 +2,11 @@ package com.bit.coin.mining;
 
 import com.bit.coin.blockchain.BlockChainServiceImpl;
 import com.bit.coin.config.SystemConfig;
-import com.bit.coin.database.DataBase;
 import com.bit.coin.structure.Result;
 import com.bit.coin.structure.block.Block;
 import com.bit.coin.structure.block.BlockHeader;
 import com.bit.coin.structure.tx.Transaction;
 import com.bit.coin.txpool.TxPool;
-import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jcuda.CudaException;
 import jcuda.Pointer;
@@ -27,15 +25,10 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.*;
 
 import static com.bit.coin.blockchain.BlockChainServiceImpl.*;
-import static com.bit.coin.database.rocksDb.RocksDb.bytesToInt;
-import static com.bit.coin.database.rocksDb.TableEnum.CHAIN;
-import static com.bit.coin.database.rocksDb.TableEnum.TBLOCK;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
-import static java.lang.Thread.sleep;
 import static jcuda.driver.CUresult.CUDA_SUCCESS;
 import static jcuda.driver.JCudaDriver.*;
 
@@ -43,11 +36,13 @@ import static jcuda.driver.JCudaDriver.*;
 @Service
 public class MiningServiceImpl {
 
-    @Autowired
-    private BlockChainServiceImpl blockChainService;
+    private static final long MINE_ATTEMPT_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long MAX_THROTTLE_PARK_NANOS = TimeUnit.MILLISECONDS.toNanos(50);
+    private static final long GPU_NONCE_CHUNK_SIZE = 16_777_216L;
+    private static final long FULL_NONCE_END = 0xFFFFFFFFL;
 
     @Autowired
-    private DataBase dataBase;
+    private BlockChainServiceImpl blockChainService;
 
     @Autowired
     private TxPool txPool;
@@ -68,8 +63,25 @@ public class MiningServiceImpl {
     private static final int threadCount = Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors()));  // CPU 挖矿并行搜索的 nonce 分区数，每个工作线程负责一个分区
     private volatile Future<?> miningLoop;
 
-    // CPU挖矿性能控制（0-100，默认85%）
-    private volatile int miningPerformance = 15;
+    // CPU挖矿性能控制（1-100，默认85%）
+    private volatile int miningPerformance = 85;
+
+    public int getMiningPerformance() {
+        return miningPerformance;
+    }
+
+    public void setMiningPerformance(int miningPerformance) {
+        this.miningPerformance = Math.max(1, Math.min(100, miningPerformance));
+    }
+
+    static long computeThrottleParkNanos(long workNanos, int performance) {
+        int clamped = Math.max(1, Math.min(100, performance));
+        if (clamped >= 100 || workNanos <= 0) {
+            return 0L;
+        }
+        long desired = (workNanos * (100L - clamped)) / clamped;
+        return Math.min(desired, MAX_THROTTLE_PARK_NANOS);
+    }
 
     // 资源状态标记（避免重复释放）
     private boolean isCudaInitialized = false;
@@ -172,7 +184,7 @@ public class MiningServiceImpl {
         isExecutorsInitialized = true;
     }
 
-    /** 从当前链顶构建模板，找到 nonce 后校验并提交区块，退出时释放打包锁。 */
+    /** 从当前链顶构建模板，找到 nonce 后校验并提交区块，退出时释放打包锁。若 32 位 nonce 耗尽且未超时，滚动 coinbase extraNonce 与时间戳继续尝试。 */
     public synchronized Block mineOneBlock() throws Exception {
         validateMiningConfiguration();
         initAllResources();
@@ -180,21 +192,33 @@ public class MiningServiceImpl {
         Block latest = blockChainService.getMainLatestBlock();
         Transaction[] extracted = txPool.extractTxsForBlock();
         List<Transaction> selected = new ArrayList<>(Arrays.asList(extracted));
+        long deadline = System.nanoTime() + MINE_ATTEMPT_TIMEOUT_NANOS;
+        int targetHeight = Math.addExact(latest.getHeight(), 1);
+        byte[] expectedPrevHash = latest.getHash();
         try {
-            Block block = buildNewBlock(latest, selected, Math.addExact(latest.getHeight(), 1));
-            MiningResult result = executeMining(block);
+            while (!Thread.currentThread().isInterrupted() && System.nanoTime() < deadline) {
+                var tip = blockChainService.getMainTipSnapshot();
+                if (tip == null || !Arrays.equals(tip.hash(), expectedPrevHash)) {
+                    break;
+                }
+                Block block = buildNewBlock(latest, selected, targetHeight);
+                MiningResult result = executeMining(block, deadline);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedException("Mining cancelled");
+                }
+                if (result != null && result.found) {
+                    block.getBlockHeader().setNonce(result.nonce);
+                    block.setHash(result.hash);
+                    if (!blockChainService.verifyBlock(block)) {
+                        throw new IllegalStateException("Mined block was rejected");
+                    }
+                    return block;
+                }
+            }
             if (Thread.currentThread().isInterrupted()) {
                 throw new InterruptedException("Mining cancelled");
             }
-            if (result == null || !result.found) {
-                throw new IllegalStateException("Mining timed out or tip changed");
-            }
-            block.getBlockHeader().setNonce(result.nonce);
-            block.setHash(result.hash);
-            if (!blockChainService.verifyBlock(block)) {
-                throw new IllegalStateException("Mined block was rejected");
-            }
-            return block;
+            throw new IllegalStateException("Mining timed out or tip changed");
         } finally {
             // 区块被拒绝、区块过时或提交前发生异常时，也要解锁交易。
             txPool.onBlockFailed(extracted);
@@ -234,15 +258,15 @@ public class MiningServiceImpl {
     /**
      * 执行挖矿（复用线程池/CUDA资源）
      */
-    private MiningResult executeMining(Block newBlock) {
+    private MiningResult executeMining(Block newBlock, long deadlineNanos) {
         BlockHeader header = newBlock.getBlockHeader();
         currentMiningBlock = newBlock; // 跟踪当前挖矿区块
         try {
             Integer miningType = systemConfig.getMiningType();
-            if (miningType.equals(2)) {
-                return gpuMineBlock(header);
+            if (Integer.valueOf(2).equals(miningType)) {
+                return gpuMineBlock(header, deadlineNanos);
             } else {
-                return cpuMineBlock(header); // 复用CPU线程池
+                return cpuMineBlock(header, deadlineNanos); // 复用CPU线程池
             }
         } finally {
             currentMiningBlock = null; // 重置跟踪
@@ -253,26 +277,33 @@ public class MiningServiceImpl {
      * 打包交易，进行挖矿
      */
     public MiningResult cpuMineBlock(BlockHeader blockHeader) {
+        return cpuMineBlock(blockHeader, System.nanoTime() + MINE_ATTEMPT_TIMEOUT_NANOS);
+    }
+
+    private MiningResult cpuMineBlock(BlockHeader blockHeader, long deadline) {
         // 各 worker 按 lane + n * threadCount 搜索互不重叠的 nonce；定期检查超时和父块，及时放弃过期模板。
         MiningResult result = new MiningResult();
         List<Future<?>> workers = new ArrayList<>();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         try {
             for (int i = 0; i < threadCount; i++) {
                 final int lane = i;
                 workers.add(executor.submit(() -> {
                     BlockHeader header = blockHeader.clone();
-                    for (long nonce = lane; nonce <= 0xFFFFFFFFL && !result.found
+                    long batchStartNanos = System.nanoTime();
+                    for (long nonce = lane; nonce <= FULL_NONCE_END && !result.found
                             && !Thread.currentThread().isInterrupted(); nonce += threadCount) {
                         if ((nonce / threadCount) % 1024 == 0) {
+                            long now = System.nanoTime();
                             var tip = blockChainService.getMainTipSnapshot();
-                            if (System.nanoTime() >= deadline || tip == null
+                            if (now >= deadline || tip == null
                                     || !Arrays.equals(tip.hash(), header.getPreviousHash())) {
                                 break;
                             }
-                            if (miningPerformance < 100) {
-                                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
+                            long parkNanos = computeThrottleParkNanos(now - batchStartNanos, miningPerformance);
+                            if (parkNanos > 0) {
+                                java.util.concurrent.locks.LockSupport.parkNanos(parkNanos);
                             }
+                            batchStartNanos = System.nanoTime();
                         }
                         header.setNonce((int) nonce);
                         if (header.verifyProofOfWork(false)) {
@@ -301,88 +332,103 @@ public class MiningServiceImpl {
     }
 
     public MiningResult gpuMineBlock(BlockHeader blockHeader) {
+        return gpuMineBlock(blockHeader, System.nanoTime() + MINE_ATTEMPT_TIMEOUT_NANOS);
+    }
+
+    private MiningResult gpuMineBlock(BlockHeader blockHeader, long deadline) {
         // 检查静态资源是否有效，无效则降级到CPU
         if (cudaContext == null || ptxModule == null || kernelFunction == null) {
             log.warn("CUDA静态资源未初始化，使用CPU挖矿");
-            return cpuMineBlock(blockHeader);
+            return cpuMineBlock(blockHeader, deadline);
         }
         log.debug("正在使用GPU挖矿");
         MiningResult result = new MiningResult();
         CUdeviceptr dHeader = null;
-        CUdeviceptr dResult = null;
         try {
             // 切换到已初始化的CUDA上下文
             cuCtxSetCurrent(cudaContext);
+            CUdeviceptr dResult = getGlobalVariable(ptxModule, "devResult");
+            if (dResult == null) {
+                log.warn("无法获取CUDA devResult符号，降级到CPU挖矿");
+                return cpuMineBlock(blockHeader, deadline);
+            }
             // 1. 准备区块头数据（序列化并复制到GPU内存）
             byte[] headerData = blockHeader.serialize();
             if (headerData.length != 80) {
-                log.error("区块头序列化错误，长度应为80字节，实际：" + headerData.length);
+                log.error("区块头序列化错误，长度应为80字节，实际：{}", headerData.length);
                 return result;
             }
             dHeader = new CUdeviceptr();
             int allocResult = cuMemAlloc(dHeader, headerData.length);
             if (allocResult != CUDA_SUCCESS) {
-                log.error("GPU内存分配失败，错误码：" + allocResult);
+                log.error("GPU内存分配失败，错误码：{}", allocResult);
                 return result;
             }
             cuMemcpyHtoD(dHeader, Pointer.to(headerData), headerData.length);
 
-            // 2. 设置挖矿参数（nonce范围）
-            /*            int baseBlockSize = 256;
-            int startNonce = 0;
-            int endNonce = Integer.MAX_VALUE;
-            int actualGridSize =1024;*/
-
-            int baseBlockSize = 128;// 从256降低，减少并行线程数
-            int startNonce = 0;
-            int endNonce = Integer.MAX_VALUE;
+            int baseBlockSize = 128;
             int actualGridSize = 128;
-
-            // 3. 配置内核参数（使用静态加载的kernelFunction）
-            Pointer kernelParams = Pointer.to(
-                    Pointer.to(dHeader),
-                    Pointer.to(new int[] { startNonce }),
-                    Pointer.to(new int[] { endNonce }));
-
-            // 4. 启动GPU内核（复用静态函数）
-            int launchResult = cuLaunchKernel(
-                    kernelFunction,
-                    actualGridSize, 1, 1,
-                    baseBlockSize, 1, 1,
-                    0, null,
-                    kernelParams, null);
-            if (launchResult != CUDA_SUCCESS) {
-                log.error("GPU内核启动失败，错误码：" + launchResult);
-                return result;
-            }
-            // 等待内核执行完成
-            cuCtxSynchronize();
-            log.info("GPU内核执行完成");
-            // 5. 读取挖矿结果
-            dResult = getGlobalVariable(ptxModule, "devResult");
             byte[] resultBuffer = new byte[40]; // 结构体大小：4+4+32=40字节
-            cuMemcpyDtoH(Pointer.to(resultBuffer), dResult, 40);
-            // 解析结果
-            int found = ByteBuffer.wrap(resultBuffer, 0, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
-            int nonce = ByteBuffer.wrap(resultBuffer, 4, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
-            byte[] hash = new byte[32];
-            System.arraycopy(resultBuffer, 8, hash, 0, 32);
-            result.found = (found == 1);
-            result.nonce = nonce;
-            result.hash = hash;
-            if (result.found) {
-                log.info("GPU找到有效哈希！nonce={}, hash={}", nonce, bytesToHex(hash));
-            } else {
-                log.info("GPU未找到有效哈希，最后尝试nonce={}", nonce);
+
+            // 分块遍历完整 32 位无符号 nonce 空间，每块启动前由主机端清零 devResult，并在块间检查超时与链顶变化
+            for (long chunkStart = 0; chunkStart <= FULL_NONCE_END; chunkStart += GPU_NONCE_CHUNK_SIZE) {
+                if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline) {
+                    break;
+                }
+                var tip = blockChainService.getMainTipSnapshot();
+                if (tip == null || !Arrays.equals(tip.hash(), blockHeader.getPreviousHash())) {
+                    break;
+                }
+                long chunkEnd = Math.min(FULL_NONCE_END, chunkStart + GPU_NONCE_CHUNK_SIZE - 1);
+                int clearResult = cuMemsetD8(dResult, (byte) 0, resultBuffer.length);
+                if (clearResult != CUDA_SUCCESS) {
+                    log.error("GPU结果缓冲区清零失败，错误码：{}", clearResult);
+                    return result;
+                }
+
+                Pointer kernelParams = Pointer.to(
+                        Pointer.to(dHeader),
+                        Pointer.to(new int[] { (int) chunkStart }),
+                        Pointer.to(new int[] { (int) chunkEnd }));
+
+                int launchResult = cuLaunchKernel(
+                        kernelFunction,
+                        actualGridSize, 1, 1,
+                        baseBlockSize, 1, 1,
+                        0, null,
+                        kernelParams, null);
+                if (launchResult != CUDA_SUCCESS) {
+                    log.error("GPU内核启动失败，错误码：{}", launchResult);
+                    return result;
+                }
+                cuCtxSynchronize();
+
+                cuMemcpyDtoH(Pointer.to(resultBuffer), dResult, resultBuffer.length);
+                int found = ByteBuffer.wrap(resultBuffer, 0, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                if (found == 1) {
+                    int nonce = ByteBuffer.wrap(resultBuffer, 4, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                    byte[] hash = new byte[32];
+                    System.arraycopy(resultBuffer, 8, hash, 0, 32);
+                    result.found = true;
+                    result.nonce = nonce;
+                    result.hash = hash;
+                    log.info("GPU找到有效哈希！nonce={}, hash={}", Integer.toUnsignedString(nonce), bytesToHex(hash));
+                    return result;
+                }
             }
+            log.debug("GPU本次模板未找到有效哈希");
             return result;
         } catch (Exception e) {
             log.error("GPU挖矿异常", e);
-            return cpuMineBlock(blockHeader); // 异常时降级到CPU
+            return cpuMineBlock(blockHeader, deadline); // 异常时降级到CPU
         } finally {
             // 释放本次挖矿的临时资源（保留静态资源）
             if (dHeader != null) {
-                cuMemFree(dHeader);
+                try {
+                    cuMemFree(dHeader);
+                } catch (Exception freeError) {
+                    log.debug("释放GPU临时区块头内存失败", freeError);
+                }
             }
         }
     }

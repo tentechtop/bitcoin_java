@@ -58,7 +58,7 @@ class RelayNodeIT {
                 JsonNode forward = probe(a, bId, 1_048_576);
                 JsonNode backward = probe(b, aId, 262_144);
                 Files.writeString(root.resolve("probes.txt"), "A->B=" + forward + "\nB->A=" + backward + "\n");
-                a.call("POST", "/chain/mingOneBlockByCount?count=3");
+                a.call("POST", "/chain/mineOneBlockByCount?count=3");
                 b.call("POST", "/chain/sync/startHeadersFirst");
                 await(() -> sameTip(a, b, 3), 40, "chain sync failed through relay topology");
                 JsonNode before = relay.call("GET", "/p2p/relay/status");

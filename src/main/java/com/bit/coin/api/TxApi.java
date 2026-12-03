@@ -81,7 +81,7 @@ public class TxApi {
             //筛选掉交易池中锁定的UTXO
             List<UTXO> utxoInPool = txPool.getUTXOInPool();
             //utxos要去除utxoInPool 判断utxo的key是否相等
-            utxos = filterUtxoExcludePool(utxos, utxoInPool);
+            utxos = UTXO.filterExclude(utxos, utxoInPool);
 
             log.info("可用余额{}", utxos.size());
             // Recompute the total after excluding outputs reserved by the
@@ -410,67 +410,6 @@ public class TxApi {
             log.error("转账异常", e);
             return Result.error(e.getMessage());
         }
-    }
-
-    /**
-     * 从原始UTXO列表中移除交易池锁定的UTXO（使用Stream API，简洁高效）
-     * @param originalUtxos 原始UTXO列表
-     * @param utxoInPool 交易池锁定的UTXO列表
-     * @return 过滤后的UTXO列表
-     */
-    public static List<UTXO> filterUtxoExcludePool(List<UTXO> originalUtxos, List<UTXO> utxoInPool) {
-        // 空值校验，避免空指针
-        if (originalUtxos == null || originalUtxos.isEmpty()) {
-            return new ArrayList<>();
-        }
-        if (utxoInPool == null || utxoInPool.isEmpty()) {
-            return new ArrayList<>(originalUtxos);
-        }
-
-        // 1. 提取交易池中UTXO的key字符串，存入Set（O(1)查找效率）
-        Set<String> poolUtxoKeySet = utxoInPool.stream()
-                .filter(Objects::nonNull)
-                .map(UTXO::getKeyStr)  // 使用UTXO自带的getKeyStr()方法获取key字符串
-                .collect(Collectors.toSet());
-
-        // 2. 过滤原始列表，保留不在交易池中的UTXO
-        return originalUtxos.stream()
-                .filter(Objects::nonNull)
-                .filter(utxo -> !poolUtxoKeySet.contains(utxo.getKeyStr()))
-                .collect(Collectors.toList());
-    }
-
-    /**
-     * 从原始UTXO列表中移除交易池锁定的UTXO（传统循环方式，适合新手理解）
-     * @param originalUtxos 原始UTXO列表
-     * @param utxoInPool 交易池锁定的UTXO列表
-     * @return 过滤后的UTXO列表
-     */
-    public static List<UTXO> filterUtxoExcludePoolByLoop(List<UTXO> originalUtxos, List<UTXO> utxoInPool) {
-        // 空值校验
-        List<UTXO> result = new ArrayList<>();
-        if (originalUtxos == null || originalUtxos.isEmpty()) {
-            return result;
-        }
-        if (utxoInPool == null || utxoInPool.isEmpty()) {
-            result.addAll(originalUtxos);
-            return result;
-        }
-
-        // 1. 构建交易池UTXO的key集合
-        Set<String> poolUtxoKeySet = new HashSet<>();
-        for (UTXO utxo : utxoInPool) {
-            poolUtxoKeySet.add(utxo.getKeyStr());
-        }
-
-        // 2. 遍历原始列表，过滤掉交易池中的UTXO
-        for (UTXO utxo : originalUtxos) {
-            if (!poolUtxoKeySet.contains(utxo.getKeyStr())) {
-                result.add(utxo);
-            }
-        }
-
-        return result;
     }
 
 }

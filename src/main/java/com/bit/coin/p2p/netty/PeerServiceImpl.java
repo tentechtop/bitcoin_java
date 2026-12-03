@@ -2,7 +2,9 @@ package com.bit.coin.p2p.netty;
 
 import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.conn.QuicConnection;
+import com.bit.coin.p2p.conn.QuicConnectionManager;
 import com.bit.coin.p2p.conn.QuicServiceHandler;
+import com.bit.coin.p2p.conn.RelayTransport;
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.p2p.peer.Peer;
 import com.bit.coin.p2p.protocol.ProtocolEnum;
@@ -27,8 +29,6 @@ import java.security.cert.CertificateException;
 import java.util.List;
 import java.util.Set;
 
-import static com.bit.coin.config.SystemConfig.SelfPeer;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.*;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -39,6 +39,12 @@ public class PeerServiceImpl {
 
     @Autowired
     private SystemConfig systemConfig;
+
+    @Autowired
+    private QuicConnectionManager connectionManager;
+
+    @Autowired
+    private RelayTransport relayTransport;
 
     // 事件循环组
     private NioEventLoopGroup eventLoopGroup;
@@ -86,7 +92,7 @@ public class PeerServiceImpl {
         if (!systemConfig.isNetworkingEnabled()) {
             return;
         }
-        configureNetwork(systemConfig.getParams().getNet());
+        connectionManager.configureNetwork(systemConfig.getParams().getNet());
         startQuicServer();
         protocolRegistry.registerVoidHandler(ProtocolEnum.TEXT_V1, textHandler);
         protocolRegistry.registerResultHandler(ProtocolEnum.TEXT_V2, textHandler2);
@@ -96,7 +102,7 @@ public class PeerServiceImpl {
             }
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(request.getData());
             return com.bit.coin.p2p.protocol.P2PMessage.newResponseMessage(
-                    com.bit.coin.config.SystemConfig.SelfPeer.getId(), ProtocolEnum.P2P_Probe, request.getRequestId(),
+                    systemConfig.getSelfPeer().getId(), ProtocolEnum.P2P_Probe, request.getRequestId(),
                     digest).serialize();
         });
 
@@ -154,25 +160,26 @@ public class PeerServiceImpl {
                             ChannelPipeline pipeline = ch.pipeline();
                             // 可选：添加Netty日志处理器（调试时开启，生产关闭）
                             // 核心业务处理器（你的QuicServiceHandler）
-                            pipeline.addLast(new QuicServiceHandler());
+                            pipeline.addLast(new QuicServiceHandler(connectionManager, relayTransport));
                         }
                     });
 
+            int bindPort = systemConfig.getSelfPeer().getPort();
             // 3. 绑定端口并启动（同步等待绑定完成）
-            ChannelFuture bindFuture = bootstrap.bind(systemConfig.getP2pBindAddress(), SelfPeer.getPort()).sync();
+            ChannelFuture bindFuture = bootstrap.bind(systemConfig.getP2pBindAddress(), bindPort).sync();
             if (bindFuture.isSuccess()) {
                 // 赋值全局UDP通道（确保后续发送可用）
-                Global_Channel = (DatagramChannel) bindFuture.channel();
+                connectionManager.setGlobalChannel((DatagramChannel) bindFuture.channel());
                 log.info("QUIC服务器启动成功 | 监听端口：{} | IO线程数：{} | 缓冲区配置：8MB",
-                        SelfPeer.getPort(), ioThreadCount);
+                        bindPort, ioThreadCount);
             } else {
-                log.error("QUIC服务器启动失败 | 端口绑定失败：{}", SelfPeer.getPort());
+                log.error("QUIC服务器启动失败 | 端口绑定失败：{}", bindPort);
                 throw new RuntimeException("UDP端口绑定失败", bindFuture.cause());
             }
 
             // 4. 监听通道关闭事件（优雅关闭）
             bindFuture.channel().closeFuture().addListener(future -> {
-                log.info("QUIC服务器通道已关闭 | 端口：{}", SelfPeer.getPort());
+                log.info("QUIC服务器通道已关闭 | 端口：{}", bindPort);
                 // 关闭事件循环组
                 if (!eventLoopGroup.isShutdown()) {
                     eventLoopGroup.shutdownGracefully();
@@ -180,14 +187,14 @@ public class PeerServiceImpl {
             });
 
         } catch (InterruptedException e) {
-            log.error("QUIC服务器启动被中断 | 端口：{}", SelfPeer.getPort(), e);
+            log.error("QUIC服务器启动被中断 | 端口：{}", systemConfig.getSelfPeer().getPort(), e);
             Thread.currentThread().interrupt(); // 恢复中断状态
             // 优雅关闭线程组
             if (eventLoopGroup != null) {
                 eventLoopGroup.shutdownGracefully();
             }
         } catch (Exception e) {
-            log.error("QUIC服务器启动异常 | 端口：{}", SelfPeer.getPort(), e);
+            log.error("QUIC服务器启动异常 | 端口：{}", systemConfig.getSelfPeer().getPort(), e);
             // 优雅关闭线程组
             if (eventLoopGroup != null) {
                 eventLoopGroup.shutdownGracefully();
@@ -200,10 +207,11 @@ public class PeerServiceImpl {
     @jakarta.annotation.PreDestroy
     public void shutdownQuicServer() {
         log.info("开始关闭QUIC服务器...");
-        // 关闭全局通道
-        if (Global_Channel != null && Global_Channel.isActive()) {
-            Global_Channel.close().syncUninterruptibly();
+        DatagramChannel channel = connectionManager.getGlobalChannel();
+        if (channel != null && channel.isActive()) {
+            channel.close().syncUninterruptibly();
         }
+        connectionManager.setGlobalChannel(null);
         // 优雅关闭事件循环组
         if (eventLoopGroup != null && !eventLoopGroup.isShutdown()) {
             eventLoopGroup.shutdownGracefully(1, 5, java.util.concurrent.TimeUnit.SECONDS)
@@ -232,7 +240,7 @@ public class PeerServiceImpl {
                 if (bootstrapNode == null || bootstrapNode.isBlank()) {
                     continue;
                 }
-                QuicConnection quicConnection = connectRemoteByAddr(bootstrapNode);
+                QuicConnection quicConnection = connectionManager.connectRemoteByAddr(bootstrapNode);
                 if (quicConnection != null) {
                     log.info("连接成功");
                 }
@@ -245,7 +253,7 @@ public class PeerServiceImpl {
 
     public List<Peer> getAllNodes() {
         List<Peer> all = routingTable.getAll();
-        Set<String> onlinePeerIds = getOnlinePeerIds();// 遍历 all，将 ID 在 onlinePeerIds 中的节点的 online 字段设为 true，其余设为 false
+        Set<String> onlinePeerIds = connectionManager.getOnlinePeerIds();// 遍历 all，将 ID 在 onlinePeerIds 中的节点的 online 字段设为 true，其余设为 false
         all.forEach(peer -> peer.setOnline(onlinePeerIds.contains(bytesToHex(peer.getId()))));
         return all;
     }

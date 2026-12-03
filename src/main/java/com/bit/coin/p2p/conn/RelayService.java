@@ -26,6 +26,8 @@ public class RelayService {
     private List<String> peers = new ArrayList<>();
     private long bytesPerSecond = 2 * 1024 * 1024;
     private final SystemConfig systemConfig;
+    private final QuicConnectionManager connectionManager;
+    private final RelayTransport relayTransport;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "relay-reconnect");
         t.setDaemon(true);
@@ -49,7 +51,7 @@ public class RelayService {
         if (!peers.isEmpty() && servers.isEmpty()) {
             throw new IllegalArgumentException("relay peers require relay servers");
         }
-        RelayTransport.configure(serverEnabled, trusted, bytesPerSecond);
+        relayTransport.configure(serverEnabled, trusted, bytesPerSecond);
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -65,13 +67,13 @@ public class RelayService {
                 return;
             }
             try {
-                QuicConnection hop = QuicConnectionManager.connectRemoteByAddr(server);
+                QuicConnection hop = connectionManager.connectRemoteByAddr(server);
                 if (hop == null || hop.getRelayPath() != null) {
                     continue;
                 }
                 for (String peer : peers) {
-                    if (!peer.equals(hop.getPeerId()) && QuicConnectionManager.getConnectionByPeerId(peer) == null) {
-                        QuicConnectionManager.connectRemoteByAddr(server + "/p2p-circuit/p2p/" + peer);
+                    if (!peer.equals(hop.getPeerId()) && connectionManager.getConnectionByPeerId(peer) == null) {
+                        connectionManager.connectRemoteByAddr(server + "/p2p-circuit/p2p/" + peer);
                     }
                 }
             } catch (RuntimeException failure) {
@@ -83,6 +85,6 @@ public class RelayService {
     @PreDestroy
     void stop() {
         executor.shutdownNow();
-        RelayTransport.configure(false, Set.of(), bytesPerSecond);
+        relayTransport.configure(false, Set.of(), bytesPerSecond);
     }
 }

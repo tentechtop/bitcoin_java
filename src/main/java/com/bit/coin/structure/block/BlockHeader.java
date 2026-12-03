@@ -4,19 +4,19 @@ import com.bit.coin.utils.HexByteArraySerializer;
 import com.bit.coin.utils.Sha;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.annotation.JsonSerialize;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.time.Instant;
-import java.util.Arrays;
 
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 import static com.bit.coin.utils.SerializeUtils.littleEndianToInt;
 import static org.bouncycastle.util.Pack.intToLittleEndian;
 
+@Slf4j
 @Data
 public class BlockHeader {
 
@@ -253,21 +253,8 @@ public class BlockHeader {
         BigInteger target = getTargetFromBits();
         boolean isValid = hashValue.compareTo(target) <= 0;
         if (verbose) {
-            System.out.println("=== 工作量证明验证 ===");
-            System.out.println("区块哈希: " + bytesToHex(hash));
-            System.out.println("哈希值(大整数): " + hashValue.toString(16));
-            System.out.println("目标难度(从bits解析): " + target.toString(16));
-            System.out.println("目标bits: 0x" + Integer.toHexString(this.bits));
-            System.out.println("哈希 <= 目标: " + isValid);
-
-            if (!isValid) {
-                System.out.println("❌ 验证失败: 区块哈希大于目标难度");
-                System.out.println("哈希值: " + hashValue);
-                System.out.println("目标值: " + target);
-                System.out.println("差值: " + hashValue.subtract(target));
-            } else {
-                System.out.println("✅ 验证成功: 工作量证明有效");
-            }
+            log.debug("PoW verification: hash={}, target={}, bits=0x{}, valid={}",
+                    bytesToHex(hash), target.toString(16), Integer.toHexString(this.bits), isValid);
         }
         return isValid;
     }
@@ -303,146 +290,6 @@ public class BlockHeader {
             size++;
         }
         return (size << 24) | (compact & 0x007fffff);
-    }
-
-    public static void main(String[] args) {
-        System.out.println("=== 比特币区块挖矿测试 ===\n");
-
-        // 1. 初始化创世区块参数
-        int version = 1;
-
-        // 前一个区块的哈希（创世区块前一个区块为空，用全0表示）
-        byte[] previousHash = new byte[32];
-        Arrays.fill(previousHash, (byte) 0);
-
-        // 模拟的默克尔根（可以使用任意32字节数据，这里用全1模拟）
-        byte[] merkleRoot = new byte[32];
-        Arrays.fill(merkleRoot, (byte) 0xFF);
-
-        // 当前时间戳
-        long time = Instant.now().getEpochSecond();
-
-        // 使用初始难度目标
-        // 注意：这里需要将初始难度目标转换为bits格式
-        //int bits = convertTargetToBits(new BigInteger(BlockHeader.INIT_DIFFICULTY_TARGET_HEX, 16));
-
-        int bits = convertTargetToBits(
-                new BigInteger(BlockHeader.INIT_DIFFICULTY_TARGET_HEX, 16).divide(BigInteger.valueOf(1)));
-
-        System.out.println("初始难度目标: " + BlockHeader.INIT_DIFFICULTY_TARGET_HEX);
-        System.out.println("对应的bits: 0x" + Integer.toHexString(bits));
-        System.out.println(
-                "从bits解析回目标: 0x" + new BlockHeader(version, previousHash, merkleRoot, time, bits, 0).getTargetString());
-
-        // 2. 创建区块头（初始nonce为0）
-        BlockHeader blockHeader = new BlockHeader(version, previousHash, merkleRoot, time, bits, 0);
-
-        // 3. 打印初始信息
-        System.out.println("\n=== 开始挖矿 ===");
-        System.out.println("区块版本: " + blockHeader.getVersion());
-        System.out.println("前一区块哈希: " + bytesToHex(previousHash));
-        System.out.println("默克尔根: " + bytesToHex(merkleRoot));
-        System.out.println("时间戳: " + blockHeader.getTime() + " (" + Instant.ofEpochSecond(blockHeader.getTime()) + ")");
-        System.out.println("目标bits: 0x" + Integer.toHexString(bits));
-        System.out.println("初始nonce: 0x" + Integer.toHexString(blockHeader.getNonce()));
-
-        // 4. 开始挖矿（寻找满足条件的nonce）
-        boolean found = false;
-        int maxNonce = 100_000_000; // 最大尝试次数
-        long startTime = System.currentTimeMillis();
-
-        System.out.println("\n开始搜索有效nonce...");
-
-        for (int nonce = 0; nonce < maxNonce; nonce++) {
-            blockHeader.setNonce(nonce);
-            byte[] hash = blockHeader.calculateHash();
-            BigInteger hashValue = new BigInteger(1, hash);
-            BigInteger target = blockHeader.getTargetFromBits();
-
-            // 检查哈希是否小于等于目标
-            if (hashValue.compareTo(target) <= 0) {
-                long endTime = System.currentTimeMillis();
-                long elapsedTime = endTime - startTime;
-
-                System.out.println("\n✅ 挖矿成功!");
-                System.out.println("找到有效nonce: " + nonce + " (0x" + Integer.toHexString(nonce) + ")");
-                System.out.println("尝试次数: " + (nonce + 1));
-                System.out.println("耗时: " + elapsedTime + " 毫秒");
-                System.out.println("哈希率: " + (nonce + 1) / (elapsedTime / 1000.0) + " 哈希/秒");
-                System.out.println("区块哈希: " + bytesToHex(hash));
-                System.out.println("哈希值(十进制): " + hashValue);
-                System.out.println("目标值(十进制): " + target);
-                System.out.println("工作量: " + blockHeader.getWork());
-
-                found = true;
-                break;
-            }
-
-            // 每隔100万次输出一次进度
-            if (nonce > 0 && nonce % 1_000_000 == 0) {
-                System.out.println("已尝试 " + (nonce / 1_000_000) + " 百万次, 当前nonce: " + nonce);
-            }
-        }
-
-        if (!found) {
-            System.out.println("\n❌ 在 " + maxNonce + " 次尝试内未找到有效nonce");
-            // 即使没找到，也测试一下验证功能
-            System.out.println("使用最后的nonce进行验证:");
-        }
-
-        // 5. 验证工作量证明
-        System.out.println("\n=== 验证工作量证明 ===");
-
-        boolean isValid = blockHeader.verifyProofOfWork(true);
-
-        if (isValid) {
-            System.out.println("\n✅ 验证结果: 工作量证明有效!");
-
-            // 计算并显示实际难度
-            BigInteger target = blockHeader.getTargetFromBits();
-            System.out.println("区块哈希: " + bytesToHex(blockHeader.calculateHash()));
-            System.out.println("目标值: 0x" + target.toString(16));
-            System.out.println("难度目标: " + target);
-
-            // 计算相对于初始难度的难度倍数
-            BigInteger initialTarget = new BigInteger(BlockHeader.INIT_DIFFICULTY_TARGET_HEX, 16);
-            BigInteger difficulty = initialTarget.divide(target);
-            System.out.println("难度倍数: " + difficulty);
-
-        } else {
-            System.out.println("\n❌ 验证结果: 工作量证明无效!");
-
-            // 输出详细信息帮助调试
-            System.out.println("\n调试信息:");
-            System.out.println("当前nonce: " + blockHeader.getNonce());
-            System.out.println("区块哈希: " + bytesToHex(blockHeader.calculateHash()));
-            BigInteger hashValue = new BigInteger(1, blockHeader.calculateHash());
-            BigInteger target = blockHeader.getTargetFromBits();
-            System.out.println("哈希值: " + hashValue);
-            System.out.println("目标值: " + target);
-            System.out.println("比较结果: " + hashValue.compareTo(target));
-
-            // 计算哈希和目标值之间的差异
-            if (hashValue.compareTo(target) > 0) {
-                System.out.println("哈希值比目标值大: " + hashValue.subtract(target));
-            }
-        }
-
-        // 6. 测试序列化和反序列化
-        System.out.println("\n=== 测试序列化和反序列化 ===");
-        byte[] serialized = blockHeader.serialize();
-        System.out.println("序列化长度: " + serialized.length + " 字节 (应为80)");
-
-        BlockHeader deserialized = BlockHeader.deserialize(serialized);
-        System.out.println("版本号匹配: " + (deserialized.getVersion() == blockHeader.getVersion()));
-        System.out.println("前一区块哈希匹配: " + Arrays.equals(deserialized.getPreviousHash(), blockHeader.getPreviousHash()));
-        System.out.println("时间戳匹配: " + (deserialized.getTime() == blockHeader.getTime()));
-        System.out.println("bits匹配: " + (deserialized.getBits() == blockHeader.getBits()));
-        System.out.println("nonce匹配: " + (deserialized.getNonce() == blockHeader.getNonce()));
-
-        // 验证反序列化后的区块
-        boolean deserializedValid = deserialized.verifyProofOfWork(false);
-        System.out.println("反序列化区块验证结果: " + (deserializedValid ? "✅ 有效" : "❌ 无效"));
     }
 
     public BlockHeader clone() {

@@ -13,11 +13,18 @@ import java.util.concurrent.Semaphore;
 @RequestMapping("/p2p")
 public class P2PRelayApi {
 
+    private final QuicConnectionManager connectionManager;
+    private final RelayTransport relayTransport;
     private final Semaphore probes = new Semaphore(2);
+
+    public P2PRelayApi(QuicConnectionManager connectionManager, RelayTransport relayTransport) {
+        this.connectionManager = connectionManager;
+        this.relayTransport = relayTransport;
+    }
 
     @GetMapping("/relay/status")
     public Map<String, Object> status() {
-        return RelayTransport.status();
+        return relayTransport.status();
     }
 
     /** 仅管理员可主动探测端到端数据重组和完整性，每次探测的数据量上限为 1 MiB。 */
@@ -35,7 +42,7 @@ public class P2PRelayApi {
             byte[] payload = new byte[bytes];
             new SecureRandom().nextBytes(payload);
             long start = System.nanoTime();
-            P2PMessage response = QuicConnectionManager.sendRequest(peer, ProtocolEnum.P2P_Probe, payload, 20000);
+            P2PMessage response = connectionManager.sendRequest(peer, ProtocolEnum.P2P_Probe, payload, 20000);
             boolean success = response != null
                     && MessageDigest.isEqual(MessageDigest.getInstance("SHA-256").digest(payload),
                             response.getData());

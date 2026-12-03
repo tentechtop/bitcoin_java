@@ -10,6 +10,7 @@ import com.bit.coin.p2p.protocol.ProtocolEnum;
 import com.bit.coin.p2p.protocol.dto.BroadcastResource;
 import com.bit.coin.p2p.conn.QuicConnection;
 import com.bit.coin.p2p.conn.QuicConnectionManager;
+import com.bit.coin.p2p.conn.QuicTransportState;
 
 import com.bit.coin.utils.Ed25519Signer;
 import com.bit.coin.utils.KeyInfo;
@@ -42,10 +43,6 @@ import java.util.stream.Collectors;
 
 import static com.bit.coin.config.SystemConfig.PEER_KEY;
 import static com.bit.coin.database.rocksDb.RocksDb.intToBytes;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.getOnlinePeerIds;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.staticSendData;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.sendRequest;
-import static com.bit.coin.p2p.conn.QuicConstants.EXIST_RESOURCE_CACHE;
 import static com.bit.coin.utils.Ed25519HDWallet.generateMnemonic;
 import static com.bit.coin.utils.Ed25519HDWallet.getSolanaKeyPair;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
@@ -92,6 +89,12 @@ public class RoutingTable {
 
     @Autowired
     private SystemConfig config;
+
+    @Autowired
+    private QuicConnectionManager connectionManager = new QuicConnectionManager();
+
+    @Autowired
+    private QuicTransportState transportState = new QuicTransportState();
 
     /* 路由表所有者的ID（节点ID）32字节公钥 */
     private byte[] localNodeId;
@@ -143,16 +146,17 @@ public class RoutingTable {
     public void init() throws Exception {
         dataBase = config.getDataBase();
 
+        Peer selfPeer = config.getSelfPeer();
         MultiAddress address = MultiAddress.build(
                 "ip4",
                 "127.0.0.1",
                 MultiAddress.Protocol.QUIC,
-                SystemConfig.SelfPeer.getPort(),
-                Base58.encode(SystemConfig.SelfPeer.getId()));
+                selfPeer.getPort(),
+                Base58.encode(selfPeer.getId()));
         log.info("解释地址: {}", address.toRawAddress());
         log.info("地址: {}", address.getPeerIdHex());
 
-        localNodeId = SystemConfig.SelfPeer.getId();
+        localNodeId = selfPeer.getId();
         buckets = new CopyOnWriteArrayList<>();
         for (int i = 0; i < identifierSize + 1; i++) {
             buckets.add(createBucketOfId(i));
@@ -805,13 +809,13 @@ public class RoutingTable {
                 candidatePeers.remove(candidate.peerId);
                 return;
             }
-            QuicConnection connection = QuicConnectionManager.getConnectionByPeerId(candidate.peerId);
+            QuicConnection connection = connectionManager.getConnectionByPeerId(candidate.peerId);
             if (connection == null || connection.isExpired()) {
                 String multiAddress = candidate.peer.getMultiaddr();
                 if (multiAddress == null || multiAddress.isBlank()) {
                     failureReason = "missing multiaddr";
                 } else {
-                    connection = QuicConnectionManager.connectRemoteByAddr(multiAddress);
+                    connection = connectionManager.connectRemoteByAddr(multiAddress);
                 }
             }
             if (connection != null && !connection.isExpired()) {
@@ -855,7 +859,8 @@ public class RoutingTable {
                 if (hints.isEmpty()) {
                     continue;
                 }
-                staticSendData(targetPeerId, ProtocolEnum.P2P_Peer_Hints, serializePeers(hints), 1000);
+                connectionManager.sendSerializedRequest(targetPeerId, ProtocolEnum.P2P_Peer_Hints,
+                        serializePeers(hints), 1000);
                 lastHintSentAt.put(targetPeerId, now);
                 log.debug("sent {} DHT peer hints to {}", hints.size(), targetPeerId);
             }
@@ -1261,7 +1266,7 @@ public class RoutingTable {
                 for (Peer peer : peersToConnect) {
                     log.info("连接节点：{}", peer.getMultiaddr());
                     try {
-                        QuicConnection quicConnection = QuicConnectionManager.connectRemoteByAddr(peer.getMultiaddr());
+                        QuicConnection quicConnection = connectionManager.connectRemoteByAddr(peer.getMultiaddr());
                         if (quicConnection != null) {
                             peer.setOnline(true);
                             findNodeIterative(peer.getId(), localNodeId);
@@ -1390,7 +1395,7 @@ public class RoutingTable {
         broadcastResource.setChainWork(chainWork == null ? UInt256.ZERO : chainWork);
         broadcastResource.setTimestampMillis(System.currentTimeMillis());
         // 广播只需要在线连接的节点ID，避免每次消息都扫描完整路由表。
-        Set<String> onlinePeerIds = getOnlinePeerIds();
+        Set<String> onlinePeerIds = connectionManager.getOnlinePeerIds();
         byte[] payload = broadcastResource.toBytes();
         if (payload == null) {
             return;
@@ -1398,18 +1403,18 @@ public class RoutingTable {
         log.debug("广播消息{}", onlinePeerIds.size());
         for (String peerId : onlinePeerIds) {
             log.debug("发送消息给节点{}", peerId);
-            staticSendData(peerId, ProtocolEnum.P2P_Broadcast_Simple_Resource, payload, 5000);
+            connectionManager.sendSerializedRequest(peerId, ProtocolEnum.P2P_Broadcast_Simple_Resource, payload, 5000);
         }
         log.debug("全部发送完毕");
         //将资源加入到已经存在的列表 保持
         if (hash != null) {
-            EXIST_RESOURCE_CACHE.put(bytesToHex(hash), i);
+            transportState.getExistResourceCache().put(bytesToHex(hash), i);
         }
     }
 
     public List<Peer> getOnlineNodes() {
         List<Peer> all = getAll();
-        Set<String> onlinePeerIds = getOnlinePeerIds();//all的id一定要在onlinePeerIds中
+        Set<String> onlinePeerIds = connectionManager.getOnlinePeerIds();//all的id一定要在onlinePeerIds中
         List<Peer> onlineNodes = all.stream()
                 .filter(peer -> {
                     String peerId = bytesToHex(peer.getId());
@@ -1518,7 +1523,8 @@ public class RoutingTable {
             System.arraycopy(searchId, 0, data, 0, 32);
             System.arraycopy(intToBytes(count), 0, data, 32, 4);
             log.info("请求sendFindNode");
-            P2PMessage response = sendRequest(bytesToHex(targetId), ProtocolEnum.P2P_Find_Node_Req, data, 5000);
+            P2PMessage response = connectionManager.sendRequest(bytesToHex(targetId), ProtocolEnum.P2P_Find_Node_Req,
+                    data, 5000);
             byte[] res = response == null ? null : response.getData();
             if (res != null) {
                 List<Peer> peers = deserializePeers(res);
@@ -1845,7 +1851,8 @@ public class RoutingTable {
             System.arraycopy(intToBytes(count), 0, data, 32, 4);
 
             // 发送查询请求
-            P2PMessage response = sendRequest(peerIdHex, ProtocolEnum.P2P_Find_Node_Req, data, timeoutMillis);
+            P2PMessage response = connectionManager.sendRequest(peerIdHex, ProtocolEnum.P2P_Find_Node_Req, data,
+                    timeoutMillis);
             if (response == null) {
                 lookupFailureCount.incrementAndGet();
                 recordPeerFailure(peerIdHex, "find_node no response");
@@ -2171,7 +2178,7 @@ public class RoutingTable {
      * 获取当前在线节点数量
      */
     private int getOnlinePeerCount() {
-        return getOnlinePeerIds().size();
+        return connectionManager.getOnlinePeerIds().size();
     }
 
 }

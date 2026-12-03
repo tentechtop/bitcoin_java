@@ -1,7 +1,8 @@
 package com.bit.coin.api;
 
-import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.conn.QuicConnection;
+import com.bit.coin.p2p.conn.QuicConnectionManager;
+import com.bit.coin.p2p.protocol.P2PMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.bitcoinj.base.Base58;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,7 +14,6 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.*;
 import static com.bit.coin.p2p.protocol.ProtocolEnum.TEXT_V1;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
@@ -22,9 +22,12 @@ import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 @RequestMapping("/connect")
 public class ConnectApi {
 
+    @Autowired
+    private QuicConnectionManager connectionManager;
+
     @PostMapping("/connect")
     public String connect(String addr) throws Exception {
-        QuicConnection quicConnection = connectRemoteByAddr(addr);
+        QuicConnection quicConnection = connectionManager.connectRemoteByAddr(addr);
         if (quicConnection != null) {
             return "连接成功";
         } else {
@@ -34,7 +37,7 @@ public class ConnectApi {
 
     @PostMapping("/disconnect")
     public String disconnect(String peerId) throws Exception {
-        if (disConnectRemoteByPeerId(peerId)) {
+        if (connectionManager.disConnectRemoteByPeerId(peerId)) {
             return "断开连接成功";
         } else {
             return "断开连接失败";
@@ -53,7 +56,7 @@ public class ConnectApi {
         // 可选：填充固定字符（比如用 'a' 填充，避免全零数据）
         // 每个字节填充为字符'a'的ASCII码
         Arrays.fill(mockData, (byte) 'a');
-        P2PMessage response = sendRequest(bytesToHex(decode), TEXT_V1, mockData, 5000);
+        P2PMessage response = connectionManager.sendRequest(bytesToHex(decode), TEXT_V1, mockData, 5000);
         if (response != null) {
             return parseUtf8(response.getData());
         }

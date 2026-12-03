@@ -1,5 +1,6 @@
 package com.bit.coin.p2p.conn;
 
+import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolEnum;
 import com.bit.coin.p2p.protocol.ProtocolHandler;
@@ -14,8 +15,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.getConnection;
-import static com.bit.coin.p2p.conn.QuicConstants.MSG_RESPONSE_FUTURECACHE;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -25,7 +24,11 @@ public class QuicDataProcessor {
     @Autowired
     private ProtocolRegistry protocolRegistry;
     @Autowired
-    private com.bit.coin.config.SystemConfig systemConfig;
+    private SystemConfig systemConfig;
+    @Autowired
+    private QuicConnectionManager connectionManager;
+    @Autowired
+    private QuicTransportState transportState;
 
     // 消费线程池
     private ExecutorService consumerExecutor;
@@ -36,6 +39,15 @@ public class QuicDataProcessor {
     private static final int KEEP_ALIVE_SECONDS = 60; // 空闲线程存活时间
     private static final int QUEUE_CAPACITY = 100;  // 线程池任务队列容量
     private static final String THREAD_PREFIX = "quic-consumer-"; // 线程名前缀
+
+    public QuicDataProcessor() {}
+
+    QuicDataProcessor(ProtocolRegistry protocolRegistry, QuicConnectionManager connectionManager,
+            QuicTransportState transportState) {
+        this.protocolRegistry = protocolRegistry;
+        this.connectionManager = connectionManager;
+        this.transportState = transportState;
+    }
 
     /**
      * 初始化：启动消费线程池
@@ -70,10 +82,10 @@ public class QuicDataProcessor {
     private void batchConsume() {
         while (!Thread.currentThread().isInterrupted()) {
             try {
-                QuicMsg firstMsg = QuicConstants.takeMsg();
+                QuicMsg firstMsg = transportState.takeMsg();
                 log.debug("获取到首条消息，开始批量提取剩余消息");
 
-                List<QuicMsg> remainingMsgs = QuicConstants.drainAllMsg();
+                List<QuicMsg> remainingMsgs = transportState.drainAllMsg();
 
                 List<QuicMsg> batchMsgs = new ArrayList<>(remainingMsgs.size() + 1);
                 batchMsgs.add(firstMsg);
@@ -109,30 +121,14 @@ public class QuicDataProcessor {
     }
 
     /** 响应直接交给等待请求的线程。 */
-    public static boolean completeResponse(QuicMsg msg) {
-        P2PMessage response = msg.message();
-        if (!response.isResponse()) {
-            return false;
-        }
-        // 请求 ID 还需同时匹配连接和发送方，避免其他连接上的同 ID 响应完成本地 future。
-        QuicConnection connection = getConnection(msg.connectionId());
-        String id = bytesToHex(response.getRequestId());
-        Long expected = QuicConstants.MSG_EXPECTED_CONNECTIONS.getIfPresent(id);
-        if (connection == null || !connection.getPeerId().equals(bytesToHex(response.getSenderId()))
-                || expected == null || expected != msg.connectionId()) {
-            return true;
-        }
-        CompletableFuture<P2PMessage> future = MSG_RESPONSE_FUTURECACHE.asMap().remove(id);
-        if (future != null) {
-            future.complete(response);
-        }
-        return true;
+    public boolean completeResponse(QuicMsg msg) {
+        return connectionManager.completeResponse(msg);
     }
 
     void processSingleMsg(QuicMsg msg, int index) {
         try {
             P2PMessage message = msg.message();
-            QuicConnection connection = getConnection(msg.connectionId());
+            QuicConnection connection = connectionManager.getConnection(msg.connectionId());
             if (!msg.trustedLocal() && (connection == null
                     || !connection.getPeerId().equals(bytesToHex(message.getSenderId()))
                     || message.getType() == ProtocolEnum.Handshake_Success_V1.getCode())) {
@@ -147,7 +143,7 @@ public class QuicDataProcessor {
                 }
                 byte[] reply = handler.handle(message);
                 if (reply != null) {
-                    QuicConnection active = getConnection(msg.connectionId());
+                    QuicConnection active = connectionManager.getConnection(msg.connectionId());
                     if (active != null) {
                         active.sendData(reply);
                     }
@@ -189,6 +185,6 @@ public class QuicDataProcessor {
 
     // ========== 可选：对外提供手动批量提取方法（供监控/测试） ==========
     public List<QuicMsg> manualDrainAll() {
-        return QuicConstants.drainAllMsg();
+        return transportState.drainAllMsg();
     }
 }

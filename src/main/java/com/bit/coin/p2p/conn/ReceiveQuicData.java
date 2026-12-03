@@ -9,7 +9,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 
 import static com.bit.coin.database.rocksDb.RocksDb.intToBytes;
-import static com.bit.coin.p2p.conn.QuicConstants.pushCompleteMsg;
 
 @Slf4j
 @Data

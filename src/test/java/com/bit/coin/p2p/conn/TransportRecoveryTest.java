@@ -1,25 +1,23 @@
 package com.bit.coin.p2p.conn;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
 
 class TransportRecoveryTest {
 
     @Test
-    @SuppressWarnings("unchecked")
     void staleRelayCleanupPreservesReplacementAndReleasesDependentCircuit() {
-        QuicConnectionManager.clearAllConnections();
-        Map<Long, QuicConnection> connections = (Map<Long, QuicConnection>) ReflectionTestUtils
-                .getField(QuicConnectionManager.class, "CONNECTION_MAP");
-        QuicConnection old = new QuicConnection(), replacement = new QuicConnection(), circuit = new QuicConnection();
+        QuicConnectionManager manager = spy(new QuicConnectionManager());
+        doReturn(true).when(manager).sendFrameWithoutResponse(any());
+        QuicConnection old = new QuicConnection(manager), replacement = new QuicConnection(manager),
+                circuit = new QuicConnection(manager);
         old.setConnectionId(1);
         old.setPeerId("relay");
         old.setExpired(true);
@@ -28,20 +26,37 @@ class TransportRecoveryTest {
         circuit.setConnectionId(3);
         circuit.setPeerId("target");
         circuit.setRelayPath(new RelayPath(1, "target"));
-        connections.put(1L, old);
-        connections.put(2L, replacement);
-        connections.put(3L, circuit);
-        QuicConnectionManager.PEER_CONNECTION.put("relay", 2L);
-        QuicConnectionManager.PEER_CONNECTION.put("target", 3L);
-        try (var manager = mockStatic(QuicConnectionManager.class, CALLS_REAL_METHODS)) {
-            manager.when(() -> QuicConnectionManager.sendFrameWithoutResponse(any())).thenReturn(true);
-            new QuicConnectionManager().checkConnection(); // 本单元测试未启动调度器，因此手动触发检查。
-            assertEquals(2L, QuicConnectionManager.PEER_CONNECTION.get("relay"));
-            assertNull(QuicConnectionManager.getConnection(3));
+        manager.getConnectionMap().put(1L, old);
+        manager.getConnectionMap().put(2L, replacement);
+        manager.getConnectionMap().put(3L, circuit);
+        manager.getPeerConnectionMap().put("relay", 2L);
+        manager.getPeerConnectionMap().put("target", 3L);
+        try {
+            manager.checkConnection(); // 本单元测试未启动调度器，因此手动触发检查。
+            assertEquals(2L, manager.getPeerConnectionMap().get("relay"));
+            assertNull(manager.getConnection(3));
             assertTrue(circuit.isExpired());
         } finally {
-            QuicConnectionManager.clearAllConnections();
+            manager.clearAllConnections();
         }
+    }
+
+    @Test
+    void independentConnectionManagersDoNotShareConnectionsOrPeerIndices() {
+        QuicConnectionManager first = new QuicConnectionManager();
+        QuicConnectionManager second = new QuicConnectionManager();
+        QuicConnection conn = new QuicConnection(first);
+        conn.setConnectionId(10L);
+        conn.setPeerId("peer-alpha");
+        first.getConnectionMap().put(10L, conn);
+        first.getPeerConnectionMap().put("peer-alpha", 10L);
+
+        assertEquals(1, first.getConnectionCount());
+        assertEquals(0, second.getConnectionCount());
+        assertNull(second.getConnection(10L));
+        assertNull(second.getConnectionByPeerId("peer-alpha"));
+
+        first.clearAllConnections();
     }
 
     @Test
@@ -94,29 +109,23 @@ class TransportRecoveryTest {
 
     @Test
     void deliveredDuplicateGetsAllAckWhileExpiredTransferGetsCancel() {
-        QuicConnection connection = new QuicConnection();
-        connection.setConnectionId(1);
-        byte[] secret = new byte[32];
-        Arrays.fill(secret, (byte) 7);
-        connection.setSharedSecret(secret);
-        QuicConstants.drainAllMsg();
+        QuicConnectionManager manager = spy(new QuicConnectionManager());
         List<QuicFrame> replies = new ArrayList<>();
-        try (var manager = mockStatic(QuicConnectionManager.class)) {
-            manager.when(() -> QuicConnectionManager.isValidSharedSecretMaterial(any())).thenCallRealMethod();
-            manager.when(() -> QuicConnectionManager.sendFrameWithoutResponse(any())).thenAnswer(call -> {
-                replies.add(call.getArgument(0));
-                return true;
-            });
+        doAnswer(call -> {
+            replies.add(call.getArgument(0));
+            return true;
+        }).when(manager).sendFrameWithoutResponse(any());
+        QuicConnection connection = new QuicConnection(manager);
+        connection.setConnectionId(1);
+        try {
             byte[] message = com.bit.coin.p2p.protocol.P2PMessage.newRequestMessage(new byte[32],
                     com.bit.coin.p2p.protocol.ProtocolEnum.TEXT_V1, new byte[] { 1, 2, 3 }).serialize();
-            byte[] encrypted = com.bit.coin.utils.ECCWithAESGCM.aesGcmEncrypt(
-                    com.bit.coin.utils.ECCWithAESGCM.deriveAesKey(secret), message);
-            QuicFrame frame = ReceiveQuicDataTest.dataFrame(1, 2, 0, 1, encrypted);
+            QuicFrame frame = ReceiveQuicDataTest.dataFrame(1, 2, 0, 1, message);
             connection.handleFrame(frame);
             connection.handleFrame(frame);
             assertEquals(2, replies.size());
             assertTrue(replies.stream().allMatch(f -> f.getFrameType() == QuicFrameEnum.ALL_ACK_FRAME.getCode()));
-            assertEquals(1, QuicConstants.drainAllMsg().size());
+            assertEquals(1, manager.getTransportState().drainAllMsg().size());
             connection.getReceiveMap().put(3L, -System.currentTimeMillis());
             frame.setDataId(3);
             connection.handleFrame(frame);
@@ -125,7 +134,63 @@ class TransportRecoveryTest {
             throw new AssertionError(e);
         } finally {
             connection.release();
-            QuicConstants.drainAllMsg();
+            manager.getTransportState().clearTransientState();
+        }
+    }
+
+    @Test
+    void concurrentSendReceiveAndReleaseOnConnectionIsDeadlockFreeAndLeaksNoBudget() throws Exception {
+        QuicConnectionManager manager = spy(new QuicConnectionManager());
+        doReturn(true).when(manager).sendFrameWithoutResponse(any());
+        QuicConnection connection = new QuicConnection(manager);
+        connection.setConnectionId(77);
+        connection.setPeerId("concurrent-peer");
+        connection.setRemoteAddress(new java.net.InetSocketAddress("127.0.0.1", 18444));
+        byte[] wire = com.bit.coin.p2p.protocol.P2PMessage.newRequestMessage(new byte[32],
+                com.bit.coin.p2p.protocol.ProtocolEnum.TEXT_V1, new byte[] { 9, 8, 7 }).serialize();
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            var sender = pool.submit(() -> {
+                for (int i = 0; i < 40 && !connection.isExpired(); i++) {
+                    try {
+                        connection.sendData(wire);
+                    } catch (IllegalArgumentException ignored) {
+                        // per-connection send queue limit reached before acks/release
+                    }
+                    connection.pickUnAckedFrames();
+                }
+            });
+            var receiver = pool.submit(() -> {
+                for (int i = 1; i <= 40 && !connection.isExpired(); i++) {
+                    connection.handleFrame(ReceiveQuicDataTest.dataFrame(77, i, 0, 1, wire));
+                    connection.flushDelayedAcks();
+                }
+            });
+            var maintenance = pool.submit(() -> {
+                for (int i = 0; i < 40 && !connection.isExpired(); i++) {
+                    connection.snapshotStats(System.currentTimeMillis());
+                    connection.cleanExpiredData();
+                }
+            });
+            var releaser = pool.submit(() -> {
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                connection.release();
+            });
+            sender.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            receiver.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            maintenance.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            releaser.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(connection.isExpired());
+            assertEquals(0, manager.getMemoryBudget().reservedBytes());
+        } finally {
+            pool.shutdownNow();
+            connection.release();
+            manager.getTransportState().clearTransientState();
         }
     }
 

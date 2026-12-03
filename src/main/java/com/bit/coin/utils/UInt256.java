@@ -236,42 +236,4 @@ public class UInt256 implements Comparable<UInt256> {
     public static final UInt256 ZERO = fromBigInteger(MIN_VALUE);
     public static final UInt256 ONE = fromBigInteger(BigInteger.ONE);
     public static final UInt256 MAX = fromBigInteger(MAX_VALUE);
-
-    public static void main(String[] args) {
-        // 1. 基础构造与格式输出
-        UInt256 uint1 = UInt256.fromLong(123456789L);
-        System.out.println("=== 基础格式输出 ===");
-        System.out.println("十进制: " + uint1.toDecimalString());
-        System.out.println("十六进制（无前缀）: " + uint1.toHexString());
-        System.out.println("十六进制（带前缀）: " + uint1.toHexStringWithPrefix());
-
-        // 2. 从十六进制字符串构造（最大值）
-        UInt256 maxUInt = UInt256.fromHexString("FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF");
-        System.out.println("\n=== 最大值测试 ===");
-        System.out.println("最大值十进制: " + maxUInt.toDecimalString());
-        System.out.println("最大值十六进制: " + maxUInt.toHexString());
-
-        // 3. 与BigInteger互操作
-        System.out.println("\n=== 与BigInteger互操作 ===");
-        BigInteger bigInt = new BigInteger("9876543210987654321098765432109876543210987654321098765432109876");
-        UInt256 uint2 = UInt256.fromBigInteger(bigInt);
-        System.out.println("从BigInteger构造的UInt256: " + uint2.toDecimalString());
-        BigInteger convertedBack = uint2.toBigInteger();
-        System.out.println("转回BigInteger是否相等: " + bigInt.equals(convertedBack));
-
-        // 4. 数学运算
-        System.out.println("\n=== 数学运算 ===");
-        UInt256 a = UInt256.fromLong(1000);
-        UInt256 b = UInt256.fromLong(200);
-        System.out.println("a + b = " + a.add(b).toDecimalString());
-        System.out.println("a * b = " + a.multiply(b).toDecimalString());
-        System.out.println("a / b = " + a.divide(b).toDecimalString());
-
-        // 5. 字节数组转换
-        System.out.println("\n=== 字节数组转换 ===");
-        byte[] bytes = uint1.toBytes();
-        System.out.println("字节数组长度: " + bytes.length); // 输出32
-        UInt256 uint3 = UInt256.fromBytes(bytes);
-        System.out.println("从字节数组恢复后的值: " + uint3.toDecimalString()); // 与uint1一致
-    }
 }

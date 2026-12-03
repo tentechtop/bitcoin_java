@@ -23,7 +23,6 @@ import java.util.List;
 import java.util.Map;
 
 import static com.bit.coin.database.rocksDb.RocksDb.intToBytes;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.sendRequest;
 import static com.bit.coin.utils.HexByteArraySerializer.bytesToHex;
 
 @Slf4j
@@ -36,6 +35,9 @@ public class PeerApi {
 
     @Autowired
     private RoutingTable routingTable;
+
+    @Autowired
+    private QuicConnectionManager connectionManager;
 
     //获取路由表中所有的节点
     @GetMapping("/getAllNodes")
@@ -52,7 +54,7 @@ public class PeerApi {
     //查询节点 参数是base58编码的节点地址
     @GetMapping("/getConnectionStats")
     public List<QuicConnectionStats> getConnectionStats() {
-        return QuicConnectionManager.getConnectionStats();
+        return connectionManager.getConnectionStats();
     }
 
     @PostMapping("/queryNode")
@@ -122,7 +124,8 @@ public class PeerApi {
         //[32字节查询节点][4字节数量]
         System.arraycopy(Base58.decode(searchId), 0, data, 0, 32);
         System.arraycopy(intToBytes(count), 0, data, 32, 4);
-        P2PMessage response = sendRequest(bytesToHex(Base58.decode(targetId)), ProtocolEnum.P2P_Find_Node_Req, data,
+        P2PMessage response = connectionManager.sendRequest(bytesToHex(Base58.decode(targetId)),
+                ProtocolEnum.P2P_Find_Node_Req, data,
                 5000);
         if (response == null) {
             throw new IllegalArgumentException("Peer lookup returned no response");

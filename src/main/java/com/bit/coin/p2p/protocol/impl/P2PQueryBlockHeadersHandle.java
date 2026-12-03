@@ -1,6 +1,7 @@
 package com.bit.coin.p2p.protocol.impl;
 
 import com.bit.coin.blockchain.BlockChainServiceImpl;
+import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolEnum;
 import com.bit.coin.p2p.protocol.ProtocolHandler;
@@ -13,7 +14,6 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 
-import static com.bit.coin.config.SystemConfig.SelfPeer;
 import static com.bit.coin.p2p.protocol.P2PMessage.newResponseMessage;
 
 @Slf4j
@@ -22,6 +22,9 @@ public class P2PQueryBlockHeadersHandle implements ProtocolHandler.ResultProtoco
 
     @Autowired
     private BlockChainServiceImpl blockChainService;
+
+    @Autowired
+    private SystemConfig systemConfig;
 
     @Override
     public byte[] handleResult(P2PMessage requestParams) throws Exception {
@@ -41,7 +44,7 @@ public class P2PQueryBlockHeadersHandle implements ProtocolHandler.ResultProtoco
 
         byte[] payload = BlockHeadersPayload.serializeResponse(entries);
         P2PMessage response = newResponseMessage(
-                SelfPeer.getId(),
+                systemConfig.getSelfPeer().getId(),
                 ProtocolEnum.P2P_Query_Block_Headers,
                 requestParams.getRequestId(),
                 payload);

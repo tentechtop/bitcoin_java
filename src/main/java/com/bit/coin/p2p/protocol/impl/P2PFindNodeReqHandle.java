@@ -1,5 +1,6 @@
 package com.bit.coin.p2p.protocol.impl;
 
+import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.p2p.peer.Peer;
 import com.bit.coin.p2p.protocol.P2PMessage;
@@ -11,7 +12,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 
-import static com.bit.coin.config.SystemConfig.SelfPeer;
 import static com.bit.coin.database.rocksDb.RocksDb.bytesToInt;
 import static com.bit.coin.p2p.protocol.P2PMessage.newResponseMessage;
 
@@ -21,6 +21,9 @@ public class P2PFindNodeReqHandle implements ProtocolHandler.ResultProtocolHandl
 
     @Autowired
     private RoutingTable routingTable;
+
+    @Autowired
+    private SystemConfig systemConfig;
 
     @Override
     public byte[] handleResult(P2PMessage requestParams) throws Exception {
@@ -33,7 +36,7 @@ public class P2PFindNodeReqHandle implements ProtocolHandler.ResultProtocolHandl
         List<Peer> closestPeers = routingTable.findClosestPeers(targetId, count);
         log.info("返回最近的节点信息{}", closestPeers.size());
         byte[] bytes = routingTable.serializePeers(closestPeers);
-        P2PMessage p2PMessage = newResponseMessage(SelfPeer.getId(), ProtocolEnum.P2P_Find_Node_Req,
+        P2PMessage p2PMessage = newResponseMessage(systemConfig.getSelfPeer().getId(), ProtocolEnum.P2P_Find_Node_Req,
                 requestParams.getRequestId(), bytes);
         byte[] serialize = p2PMessage.serialize();
 

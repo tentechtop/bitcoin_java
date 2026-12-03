@@ -23,7 +23,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
-import static com.bit.coin.api.TxApi.filterUtxoExcludePool;
 import static com.bit.coin.structure.tx.UTXOStatusResolver.COINBASE_MATURED;
 import static com.bit.coin.structure.tx.UTXOStatusResolver.CONFIRMED_UNSPENT;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
@@ -44,6 +43,12 @@ public class TxPoolImpl implements TxPool {
     private com.bit.coin.config.SystemConfig systemConfig;
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<com.bit.coin.blockchain.BlockChainServiceImpl> chainProvider;
+    @Autowired
+    private FeeEstimate feeEstimate = new FeeEstimate();
+
+    public FeeEstimate getFeeEstimate() {
+        return feeEstimate;
+    }
     private static final long MAX_MEMPOOL_BYTES = 64L * 1024 * 1024;  // 交易池默认内存预算，按每笔交易的估算占用累计
     private final int transactionCapacity;
     private final long memoryCapacityBytes;
@@ -789,13 +794,13 @@ public class TxPoolImpl implements TxPool {
     @Override
     public synchronized FeeEstimate.Estimate estimateFee(int targetBlocks, long txSize) {
         FeeEstimate.validateRequest(targetBlocks, txSize);
-        return FeeEstimate.estimate(getStatusSnapshot(), targetBlocks, txSize);
+        return feeEstimate.estimate(getStatusSnapshot(), targetBlocks, txSize);
     }
 
     @Override
     public synchronized List<FeeEstimate.Estimate> recommendedFeeEstimates(long txSize) {
         FeeEstimate.validateRequest(FeeEstimate.DEFAULT_TARGET_BLOCKS, txSize);
-        return FeeEstimate.recommended(getStatusSnapshot(), txSize);
+        return feeEstimate.recommended(getStatusSnapshot(), txSize);
     }
 
     private static Transaction copyForRead(Transaction source) {
@@ -2010,7 +2015,7 @@ public class TxPoolImpl implements TxPool {
                     Long observedFee = feeEstimateObservedFees.get(txIdStr);
                     Long observedSize = feeEstimateObservedSizes.get(txIdStr);
                     if (observedFee != null && observedSize != null) {
-                        FeeEstimate.recordConfirmed(arrivalHeight, height, observedFee, observedSize);
+                        feeEstimate.recordConfirmed(arrivalHeight, height, observedFee, observedSize);
                     }
                     forgetFeeEstimateObservation(txIdStr);
                 }
@@ -2130,7 +2135,7 @@ public class TxPoolImpl implements TxPool {
 
         // 2. 获取交易池中锁定的UTXO，并过滤掉这些锁定的UTXO
         List<UTXO> utxoInPool = getUTXOInPool();
-        List<UTXO> availableUTXOs = filterUtxoExcludePool(utxos, utxoInPool);
+        List<UTXO> availableUTXOs = UTXO.filterExclude(utxos, utxoInPool);
 
         // 3. 计算可用总余额：遍历可用UTXO，累加value（UTXO的金额字段）
         long availableBalance = 0L;

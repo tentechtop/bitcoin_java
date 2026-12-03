@@ -1,6 +1,7 @@
 package com.bit.coin.p2p.protocol.impl;
 
 import com.bit.coin.blockchain.BlockChainServiceImpl;
+import com.bit.coin.p2p.conn.QuicConnectionManager;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolEnum;
 import com.bit.coin.p2p.protocol.ProtocolHandler;
@@ -13,7 +14,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.staticSendData;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -22,6 +22,9 @@ public class P2PGetResourceReqHandle implements ProtocolHandler.VoidProtocolHand
 
     @Autowired
     private BlockChainServiceImpl blockChainService;
+
+    @Autowired
+    private QuicConnectionManager connectionManager;
 
     @Override
     public void handleVoid(P2PMessage requestParams) throws IOException {
@@ -47,7 +50,8 @@ public class P2PGetResourceReqHandle implements ProtocolHandler.VoidProtocolHand
             log.debug("Requested block does not exist: {}", bytesToHex(resource.getHash()));
             return;
         }
-        staticSendData(bytesToHex(senderId), ProtocolEnum.P2P_Receive_Block, block.serialize(), 5000);
+        connectionManager.sendSerializedRequest(bytesToHex(senderId), ProtocolEnum.P2P_Receive_Block, block.serialize(),
+                5000);
     }
 
     private void sendTransaction(byte[] senderId, BroadcastResource resource) throws IOException {
@@ -57,6 +61,7 @@ public class P2PGetResourceReqHandle implements ProtocolHandler.VoidProtocolHand
             log.debug("Requested transaction does not exist: {}", bytesToHex(resource.getHash()));
             return;
         }
-        staticSendData(bytesToHex(senderId), ProtocolEnum.P2P_Receive_Transaction, tx.serialize(), 5000);
+        connectionManager.sendSerializedRequest(bytesToHex(senderId), ProtocolEnum.P2P_Receive_Transaction,
+                tx.serialize(), 5000);
     }
 }

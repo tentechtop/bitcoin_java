@@ -149,46 +149,4 @@ public class Ed25519HDWallet {
                 (byte) value
         };
     }
-
-    // 测试方法
-    public static void main(String[] args) {
-        List<String> mnemonic = generateMnemonic();
-
-        KeyInfo keyInfo = getSolanaKeyPair(mnemonic, 0, 0);
-        System.out.println("派生路径: " + keyInfo.getPath());
-        System.out.println("公钥(hex): " + Hex.toHexString(keyInfo.getPublicKey()));
-        System.out.println("Solana地址: " + keyInfo.getAddress());
-        System.out.println("Solana地址长度" + keyInfo.getAddress().length());
-        System.out.println("Solana地址: " + Hex.toHexString(Base58.decode(keyInfo.getAddress())));
-
-        // 验证地址一致性
-        KeyInfo keyInfo2 = getSolanaKeyPair(mnemonic, 0, 0);
-        System.out.println("地址一致性验证: " + keyInfo.getAddress().equals(keyInfo2.getAddress())); // true
-
-        getSolanaKeyPair(mnemonic, 1, 0); // 改变账户
-        getSolanaKeyPair(mnemonic, 0, 1); // 改变地址
-
-        // 验证签名并计算耗时
-        byte[] data = "测试Solana签名".getBytes(StandardCharsets.UTF_8);
-        PrivateKey privateKey = Ed25519Signer.recoverPrivateKeyFromCore(keyInfo.getPrivateKey());
-        PublicKey publicKey = Ed25519Signer.recoverPublicKeyFromCore(keyInfo.getPublicKey());
-
-        // 计算签名耗时
-        long signStartTime = System.nanoTime();
-        byte[] signature = Ed25519Signer.applySignature(privateKey, data);
-        long signEndTime = System.nanoTime();
-        long signDurationNanos = signEndTime - signStartTime;
-        double signDurationMillis = signDurationNanos / 1_000_000.0; // 转换为毫秒
-
-        // 计算验证耗时
-        long verifyStartTime = System.nanoTime();
-        boolean verifyResult = Ed25519Signer.verifySignature(publicKey, data, signature);
-        long verifyEndTime = System.nanoTime();
-        long verifyDurationNanos = verifyEndTime - verifyStartTime;
-        double verifyDurationMillis = verifyDurationNanos / 1_000_000.0; // 转换为毫秒
-
-        System.out.println("签名耗时: " + signDurationMillis + " 毫秒 (" + signDurationNanos + " 纳秒)");
-        System.out.println("验证耗时: " + verifyDurationMillis + " 毫秒 (" + verifyDurationNanos + " 纳秒)");
-        System.out.println("签名验证结果: " + verifyResult); // true
-    }
 }

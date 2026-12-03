@@ -67,6 +67,9 @@ public class BlockChainServiceImpl implements BlockChainService {
     @Autowired
     private RoutingTable routingTable;
 
+    @Autowired
+    private FeeEstimate feeEstimate = new FeeEstimate();
+
     private volatile BlockchainManager blockchainManager;
 
     //主链顶端高度 key
@@ -243,9 +246,9 @@ public class BlockChainServiceImpl implements BlockChainService {
             try {
                 if (!accepted.disconnected().isEmpty()) {
                     int forkHeight = accepted.disconnected().stream().mapToInt(Block::getHeight).min().orElse(1) - 1;
-                    FeeEstimate.reorg(forkHeight, block.getHeight());
+                    feeEstimate.reorg(forkHeight, block.getHeight());
                 } else {
-                    FeeEstimate.advanceHeight(block.getHeight());
+                    feeEstimate.advanceHeight(block.getHeight());
                 }
                 for (Block confirmed : accepted.connected()) {
                     removeConfirmedTxsFromPool(confirmed);
@@ -479,7 +482,7 @@ public class BlockChainServiceImpl implements BlockChainService {
     private void removeConfirmedTxsFromPool(Block block) {
         List<Transaction> transactions = block.getTransactions();
         if (transactions == null || transactions.isEmpty()) {
-            FeeEstimate.advanceHeight(block.getHeight());
+            feeEstimate.advanceHeight(block.getHeight());
             return;
         }
 
@@ -887,12 +890,12 @@ public class BlockChainServiceImpl implements BlockChainService {
      * @param address
      * @return
      */
-    public List<Transaction> getTxListByAddres(String address) {
+    public List<Transaction> getTxListByAddress(String address) {
         return getTransactionsByPage(address, 20, null).getData();
     }
 
     //分页获取这个地址下的交易
-    public List<Transaction> getTxListByAddres(String address, int pageNum, int pageSize) {
+    public List<Transaction> getTxListByAddress(String address, int pageNum, int pageSize) {
         if (pageNum != 1) {
             throw new IllegalArgumentException("Use cursor pagination for address history");
         }
@@ -908,87 +911,6 @@ public class BlockChainServiceImpl implements BlockChainService {
 
     private int getCurrentChainHeight() {
         return getMainTipSnapshot().height();
-    }
-
-    public static void main(String[] args) {
-        byte[] bytes = "The Times 03/Jan/2009 Chancellor on brink of second bailout for banks"
-                .getBytes(StandardCharsets.UTF_8);
-        log.info("长度{}", bytes.length);
-
-        Transaction coinbaseTx = createGenesisCoinbaseTransaction();
-        List<Transaction> transactions = new ArrayList<>();
-        transactions.add(coinbaseTx);
-        byte[] merkleRoot = calculateMerkleRoot(transactions);
-
-        // 创世区块的已知信息
-        int version = 1;
-        byte[] prevBlockHash = new byte[32]; // 前一个区块哈希全0
-        int timestamp = 1754287472; // 2017年2月3日
-        int bits = convertTargetToBits(new BigInteger(BlockHeader.INIT_DIFFICULTY_TARGET_HEX, 16));
-
-        // 挖矿参数
-        BigInteger target = new BigInteger(BlockHeader.INIT_DIFFICULTY_TARGET_HEX, 16);
-        int maxNonce = Integer.MAX_VALUE; // 最大nonce值
-        int nonce = 0;
-        boolean found = false;
-
-        System.out.println("开始挖矿...");
-        System.out.println("目标值: " + target.toString(16));
-        System.out.println("目标bits: " + bits);
-
-        long startTime = System.currentTimeMillis();
-
-        // 挖矿循环
-        for (nonce = 0; nonce < maxNonce; nonce++) {
-            // 创建区块头
-            BlockHeader blockHeader = new BlockHeader(version, prevBlockHash, merkleRoot, timestamp, bits, nonce);
-
-            // 计算区块哈希
-            byte[] blockHashBytes = blockHeader.calculateHash();
-            BigInteger hashValue = new BigInteger(1, blockHashBytes);
-
-            // 检查是否小于等于目标值
-            if (hashValue.compareTo(target) <= 0) {
-                found = true;
-                break;
-            }
-
-            // 每100万次打印一次进度
-            if (nonce % 1000000 == 0 && nonce > 0) {
-                long elapsedTime = System.currentTimeMillis() - startTime;
-                double hashRate = nonce / (elapsedTime / 1000.0);
-                System.out.println(String.format("尝试次数: %d, 哈希率: %.2f H/s",
-                        nonce, hashRate));
-            }
-        }
-
-        if (found) {
-            long elapsedTime = System.currentTimeMillis() - startTime;
-            double elapsedSeconds = elapsedTime / 1000.0;
-            double hashRate = nonce / elapsedSeconds;
-
-            System.out.println("\n挖矿成功！");
-            System.out.println("找到的nonce: " + nonce);
-            System.out.println("尝试次数: " + nonce);
-            System.out.println("耗时: " + elapsedSeconds + " 秒");
-            System.out.println("平均哈希率: " + String.format("%.2f", hashRate) + " H/s");
-
-            // 创建最终的创世区块
-            Block genesisBlock = new Block();
-            genesisBlock.setHeight(0);
-            BlockHeader finalHeader = new BlockHeader(version, prevBlockHash, merkleRoot, timestamp, bits, nonce);
-            genesisBlock.setBlockHeader(finalHeader);
-            genesisBlock.setTransactions(transactions);
-
-            // 输出区块信息
-            byte[] finalHash = finalHeader.calculateHash();
-            System.out.println("\n创世区块哈希: " + bytesToHex(finalHash));
-            System.out.println("区块头哈希值(十六进制): " + new BigInteger(1, finalHash).toString(16));
-
-        } else {
-            System.out.println("挖矿失败，未找到有效的nonce");
-        }
-
     }
 
     public UTXO getUtxo(String key) {

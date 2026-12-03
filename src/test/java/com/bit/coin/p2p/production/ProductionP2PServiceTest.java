@@ -1,11 +1,8 @@
 package com.bit.coin.p2p.production;
 
-import com.bit.coin.config.SystemConfig;
 import com.bit.coin.p2p.peer.Peer;
 import com.bit.coin.p2p.conn.QuicConnectionStats;
 import org.bitcoinj.base.Base58;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
@@ -13,19 +10,12 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ProductionP2PServiceTest {
-
-    @BeforeEach
-    @AfterEach
-    void clearSelfPeer() {
-        SystemConfig.SelfPeer = null;
-    }
 
     @Test
     void connectsAndDisconnectsThroughTransportGateway() {
@@ -89,8 +79,7 @@ class ProductionP2PServiceTest {
     void rejectsSelfAddressBeforeTransportConnect() {
         FakeGateway gateway = new FakeGateway();
         P2PTransferErrorTracker tracker = new P2PTransferErrorTracker(20);
-        ProductionP2PService service = service(gateway, new P2PBlacklist(), tracker);
-        SystemConfig.SelfPeer = selfPeer(8334);
+        ProductionP2PService service = service(gateway, new P2PBlacklist(), tracker, P2PSelfNode.of(selfPeer(8334)));
 
         P2PConnectResult result = service.connect(address());
 
@@ -105,8 +94,8 @@ class ProductionP2PServiceTest {
     @Test
     void hidesAndDisconnectsSelfTransportStats() {
         FakeGateway gateway = new FakeGateway();
-        ProductionP2PService service = service(gateway, new P2PBlacklist(), new P2PTransferErrorTracker(20));
-        SystemConfig.SelfPeer = selfPeer(8334);
+        ProductionP2PService service = service(gateway, new P2PBlacklist(), new P2PTransferErrorTracker(20),
+                P2PSelfNode.of(selfPeer(8334)));
         gateway.stats = List.of(new QuicConnectionStats(
                 peerHex(),
                 200,
@@ -225,7 +214,14 @@ class ProductionP2PServiceTest {
     private static ProductionP2PService service(FakeGateway gateway,
             P2PBlacklist blacklist,
             P2PTransferErrorTracker tracker) {
-        return new ProductionP2PService(gateway, blacklist, tracker);
+        return new ProductionP2PService(gateway, blacklist, tracker, P2PSelfNode.of(null));
+    }
+
+    private static ProductionP2PService service(FakeGateway gateway,
+            P2PBlacklist blacklist,
+            P2PTransferErrorTracker tracker,
+            P2PSelfNode selfNode) {
+        return new ProductionP2PService(gateway, blacklist, tracker, selfNode);
     }
 
     private static String address() {

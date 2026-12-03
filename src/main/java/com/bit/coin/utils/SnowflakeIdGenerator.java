@@ -6,8 +6,6 @@ import java.net.NetworkInterface;
 import java.net.SocketException;
 import java.security.SecureRandom;
 import java.util.Enumeration;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicLong;
 
 @Slf4j
 public class SnowflakeIdGenerator {
@@ -131,7 +129,7 @@ public class SnowflakeIdGenerator {
                         for (int i = 0; i < Math.min(mac.length, 8); i++) {
                             nodeId |= ((long) (mac[i] & 0xFF)) << (8 * i);
                         }
-                        nodeId = Math.abs(nodeId % (MAX_NODE_ID + 1));
+                        nodeId = Math.floorMod(nodeId, MAX_NODE_ID + 1);
                         macSuccess = true;
                         break;
                     }
@@ -142,71 +140,15 @@ public class SnowflakeIdGenerator {
 
             // 第二步：MAC获取失败，用安全随机生成
             if (!macSuccess) {
-                // 将随机值映射到节点号范围。
-                nodeId = Math.abs(SECURE_RANDOM.nextLong()) % (MAX_NODE_ID + 1);
-                log.info("ℹ使用安全随机生成节点ID：{}", nodeId);
+                // 将随机值映射到节点号范围，避免 Math.abs(Long.MIN_VALUE) 溢出返回负值。
+                nodeId = SECURE_RANDOM.nextInt((int) (MAX_NODE_ID + 1));
+                log.info("使用安全随机生成节点ID：{}", nodeId);
             } else {
-                log.info("ℹ从MAC地址生成节点ID：{}", nodeId);
+                log.info("从MAC地址生成节点ID：{}", nodeId);
             }
 
             // 缓存节点ID（所有实例复用）
             CACHED_NODE_ID = nodeId;
-        }
-    }
-
-    // ====================== 测试方法 ======================
-    public static void main(String[] args) throws InterruptedException {
-        // 验证节点ID复用：创建多个实例，节点ID一致
-        SnowflakeIdGenerator generator1 = new SnowflakeIdGenerator();
-        SnowflakeIdGenerator generator2 = new SnowflakeIdGenerator();
-        System.out.println("✅ 实例1节点ID：" + generator1.nodeId);
-        System.out.println("✅ 实例2节点ID：" + generator2.nodeId);
-        System.out.println("✅ 两个实例节点ID是否一致：" + (generator1.nodeId == generator2.nodeId));
-
-        // 1. 测试1毫秒内生成能力
-        long startNs = System.nanoTime();
-        long endNs = startNs + 1_000_000; // 严格1毫秒窗口
-        int count = 0;
-        while (System.nanoTime() < endNs) {
-            generator1.nextId();
-            count++;
-        }
-        System.out.println("✅ 每毫秒生成ID数量：" + count + "（要求≥4960）");
-
-        // 2. 测试并发生成（10线程，各生成1万ID，严格检测重复）
-        int threadCount = 100;
-        int perThreadCount = 10000;
-        CountDownLatch latch = new CountDownLatch(threadCount);
-        AtomicLong duplicateCount = new AtomicLong(0);
-        java.util.concurrent.ConcurrentHashMap<Long, Boolean> idMap = new java.util.concurrent.ConcurrentHashMap<>(
-                threadCount * perThreadCount);
-
-        for (int i = 0; i < threadCount; i++) {
-            new Thread(() -> {
-                for (int j = 0; j < perThreadCount; j++) {
-                    long id = generator1.nextId();
-                    if (idMap.putIfAbsent(id, Boolean.TRUE) != null) {
-                        duplicateCount.incrementAndGet();
-                        System.err.println("❌ 重复ID：" + id);
-                    }
-                }
-                latch.countDown();
-            }).start();
-        }
-        latch.await();
-        System.out.println("✅ 并发生成" + (threadCount * perThreadCount) + "个ID完成，重复ID数量：" + duplicateCount.get());
-
-        long l = generator1.nextId();
-        System.out.println("✅ 生成的ID：" + l);
-
-        // 3. 测试时间回拨处理
-        try {
-            java.lang.reflect.Field field = SnowflakeIdGenerator.class.getDeclaredField("lastTimestamp");
-            field.setAccessible(true);
-            field.set(generator1, System.currentTimeMillis() + 10);
-            generator1.nextId();
-        } catch (Exception e) {
-            System.out.println("✅ 捕获时间回拨异常：" + e.getMessage());
         }
     }
 }

@@ -162,16 +162,16 @@ public class ChainApi {
     /**
      * 查询地址下所有的交易
      */
-    @GetMapping("/getTxListByAddres")
-    public List<Transaction> getTxListByAddres(String address) {
-        return blockChainService.getTxListByAddres(address);
+    @GetMapping("/getTxListByAddress")
+    public List<Transaction> getTxListByAddress(String address) {
+        return blockChainService.getTxListByAddress(address);
     }
 
     /**
      * 查询地址下所有的交易
      */
-    @GetMapping("/getTxListByAddresInPool")
-    public List<Transaction> getTxListByAddresInPool(String address) {
+    @GetMapping("/getTxListByAddressInPool")
+    public List<Transaction> getTxListByAddressInPool(String address) {
         return List.of(txPool.getTxsByAddress(address));
     }
 
@@ -223,8 +223,8 @@ public class ChainApi {
         return netService.getSyncPeerStates();
     }
 
-    @GetMapping("/getLatestBlcok")
-    public Block getLatestBlcok() {
+    @GetMapping("/getLatestBlock")
+    public Block getLatestBlock() {
         Block mainLatestBlock = blockChainService.getMainLatestBlock();
         return mainLatestBlock;
     }
@@ -261,15 +261,15 @@ public class ChainApi {
         miningService.stopMining();
     }
 
-    @PostMapping("/mingOneBlock")
-    public Block mingOneBlock() throws Exception {
+    @PostMapping("/mineOneBlock")
+    public Block mineOneBlock() throws Exception {
         miningService.initAllResources();
         Block block = miningService.mineOneBlock();
         return block;
     }
 
-    @PostMapping("/mingOneBlockByCount")
-    public List<Block> mingOneBlock(int count) throws Exception {
+    @PostMapping("/mineOneBlockByCount")
+    public List<Block> mineOneBlockByCount(int count) throws Exception {
         if (count < 1 || count > 100 || !"regtest".equals(blockChainService.getNetworkName())) {
             throw new IllegalArgumentException("Batch mining requires regtest and count 1..100");
         }
@@ -288,8 +288,8 @@ public class ChainApi {
         return landmarks;
     }
 
-    @GetMapping("/getLoclRoadMark")
-    public List<Landmark> getLoclRoadMark() {
+    @GetMapping("/getLocalRoadMark")
+    public List<Landmark> getLocalRoadMark() {
         List<Landmark> landmarksLocal = blockChainService
                 .generateSyncLandmarks(blockChainService.getMainTipSnapshot().height());
         return landmarksLocal;

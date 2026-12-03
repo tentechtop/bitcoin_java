@@ -164,15 +164,91 @@ class RocksDbConcurrencyTest {
     }
 
     @Test
-    void aliasesForOneColumnFamilyShareCacheState() {
+    void columnFamilyNamesAreUniqueAndCacheStaysConsistent() {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (TableEnum table : TableEnum.values()) {
+            assertTrue(seen.add(table.getColumnFamilyName()),
+                    "Duplicate column family name: " + table.getColumnFamilyName());
+        }
         byte[] key = { 20 };
-        database.insert(TableEnum.TEST1, key, new byte[] { 21 });
-        assertArrayEquals(new byte[] { 21 }, database.get(TableEnum.TEST2, key));
-
-        database.update(TableEnum.TEST2, key, new byte[] { 22 });
-        assertArrayEquals(new byte[] { 22 }, database.get(TableEnum.TEST1, key));
-        database.clearCache(TableEnum.TEST2);
+        database.insert(TableEnum.HEIGHT_TO_HASH, key, new byte[] { 21 });
+        assertArrayEquals(new byte[] { 21 }, database.get(TableEnum.HEIGHT_TO_HASH, key));
+        database.update(TableEnum.HEIGHT_TO_HASH, key, new byte[] { 22 });
         assertArrayEquals(new byte[] { 22 }, database.get(TableEnum.HEIGHT_TO_HASH, key));
+        database.clearCache(TableEnum.HEIGHT_TO_HASH);
+        assertArrayEquals(new byte[] { 22 }, database.get(TableEnum.HEIGHT_TO_HASH, key));
+    }
+
+    @Test
+    void operationsOnDistinctTablesDoNotBlockEachOther() throws Exception {
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        CountDownLatch releaseLock = new CountDownLatch(1);
+        Future<?> holder = executor.submit(() -> {
+            database.lockFor(TableEnum.TBLOCK_BODY).writeLock().lock();
+            try {
+                lockHeld.countDown();
+                await(releaseLock);
+            } finally {
+                database.lockFor(TableEnum.TBLOCK_BODY).writeLock().unlock();
+            }
+        });
+        assertTrue(lockHeld.await(5, TimeUnit.SECONDS));
+        try {
+            Future<?> otherTableOp = executor.submit(() -> {
+                database.insert(TableEnum.TUTXO, new byte[] { 40 }, new byte[] { 41 });
+                assertArrayEquals(new byte[] { 41 }, database.get(TableEnum.TUTXO, new byte[] { 40 }));
+            });
+            otherTableOp.get(1, TimeUnit.SECONDS);
+        } finally {
+            releaseLock.countDown();
+        }
+        holder.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    void oppositeOrderMultiTableTransactionsAreDeadlockFree() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            Future<?> forward = pool.submit(() -> {
+                for (int i = 0; i < 60; i++) {
+                    byte[] val = new byte[] { (byte) i };
+                    assertTrue(database.dataTransaction(List.of(
+                            new RocksDb.DbOperation(TableEnum.TBLOCK_BODY, new byte[] { 50 }, val,
+                                    RocksDb.DbOperation.OpType.INSERT),
+                            new RocksDb.DbOperation(TableEnum.TUTXO, new byte[] { 50 }, val,
+                                    RocksDb.DbOperation.OpType.INSERT))));
+                }
+            });
+            Future<?> reverse = pool.submit(() -> {
+                for (int i = 0; i < 60; i++) {
+                    byte[] val = new byte[] { (byte) (i + 100) };
+                    assertTrue(database.dataTransaction(List.of(
+                            new RocksDb.DbOperation(TableEnum.TUTXO, new byte[] { 51 }, val,
+                                    RocksDb.DbOperation.OpType.INSERT),
+                            new RocksDb.DbOperation(TableEnum.TBLOCK_BODY, new byte[] { 51 }, val,
+                                    RocksDb.DbOperation.OpType.INSERT))));
+                }
+            });
+            Future<?> clearer = pool.submit(() -> {
+                for (int i = 0; i < 30; i++) {
+                    database.clearCache(null);
+                }
+            });
+            Future<?> reader = pool.submit(() -> {
+                for (int i = 0; i < 120; i++) {
+                    database.get(TableEnum.TBLOCK_BODY, new byte[] { 50 });
+                    database.get(TableEnum.TUTXO, new byte[] { 51 });
+                }
+            });
+            forward.get(10, TimeUnit.SECONDS);
+            reverse.get(10, TimeUnit.SECONDS);
+            clearer.get(10, TimeUnit.SECONDS);
+            reader.get(10, TimeUnit.SECONDS);
+            assertArrayEquals(new byte[] { 59 }, database.get(TableEnum.TBLOCK_BODY, new byte[] { 50 }));
+            assertArrayEquals(new byte[] { (byte) 159 }, database.get(TableEnum.TUTXO, new byte[] { 51 }));
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     private static void await(CountDownLatch latch) {

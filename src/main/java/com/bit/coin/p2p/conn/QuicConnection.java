@@ -18,15 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
-import static com.bit.coin.config.SystemConfig.SelfPeer;
 import static com.bit.coin.p2p.conn.FrameQueueElement.PRIORITY_NORMAL;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.disConnectRemoteByPeerId;
-import static com.bit.coin.p2p.conn.QuicConnectionManager.sendFrameWithoutResponse;
-import static com.bit.coin.p2p.conn.QuicConstants.*;
+import static com.bit.coin.p2p.conn.QuicConstants.MAX_FRAME;
 import static com.bit.coin.p2p.protocol.P2PMessage.newRequestMessage;
-import static com.bit.coin.utils.ECCWithAESGCM.aesGcmDecrypt;
-import static com.bit.coin.utils.ECCWithAESGCM.aesGcmEncrypt;
-import static com.bit.coin.utils.ECCWithAESGCM.deriveAesKey;
 import static com.bit.coin.utils.HexByteArraySerializer.bytesToHex;
 
 /**
@@ -42,15 +36,107 @@ import static com.bit.coin.utils.HexByteArraySerializer.bytesToHex;
 @Data
 public class QuicConnection implements QuicConnectionInterFace {
 
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final QuicConnectionManager connectionManager;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final QuicTransportState transportState;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final TransportMemoryBudget memoryBudget;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final P2PTransferErrorEvents transferErrorEvents;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final P2PGlobalTrafficController fallbackOutboundTraffic;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private volatile byte[] localPeerId;
+
+    public QuicConnection() {
+        this(null, new QuicTransportState(), new TransportMemoryBudget(), new P2PTransferErrorEvents());
+    }
+
+    public QuicConnection(QuicConnectionManager connectionManager) {
+        this(connectionManager,
+                connectionManager != null && connectionManager.getTransportState() != null
+                        ? connectionManager.getTransportState()
+                        : new QuicTransportState(),
+                connectionManager != null && connectionManager.getMemoryBudget() != null
+                        ? connectionManager.getMemoryBudget()
+                        : new TransportMemoryBudget(),
+                connectionManager != null && connectionManager.getTransferErrorEvents() != null
+                        ? connectionManager.getTransferErrorEvents()
+                        : new P2PTransferErrorEvents());
+        if (connectionManager != null) {
+            this.localPeerId = connectionManager.getSelfPeerId();
+        }
+    }
+
+    QuicConnection(QuicConnectionManager connectionManager,
+            QuicTransportState transportState,
+            TransportMemoryBudget memoryBudget,
+            P2PTransferErrorEvents transferErrorEvents) {
+        this.connectionManager = connectionManager;
+        this.transportState = transportState == null ? new QuicTransportState() : transportState;
+        this.memoryBudget = memoryBudget == null ? new TransportMemoryBudget() : memoryBudget;
+        this.transferErrorEvents = transferErrorEvents == null ? new P2PTransferErrorEvents() : transferErrorEvents;
+        this.fallbackOutboundTraffic = connectionManager == null
+                ? P2PGlobalTrafficController.fromSystemProperties()
+                : null;
+    }
+
+    private boolean sendFrameWithoutResponse(QuicFrame frame) {
+        return connectionManager != null && connectionManager.sendFrameWithoutResponse(frame);
+    }
+
+    private void disConnectRemoteByPeerId(String peerId) {
+        if (connectionManager != null) {
+            connectionManager.disConnectRemoteByPeerId(peerId);
+        }
+    }
+
+    private int reserveGlobalOutboundBytes(int requestedBytes) {
+        return connectionManager != null
+                ? connectionManager.reserveGlobalOutboundBytes(requestedBytes)
+                : fallbackOutboundTraffic.reserve(requestedBytes);
+    }
+
+    private void refundGlobalOutboundBytes(int bytes) {
+        if (connectionManager != null) {
+            connectionManager.refundGlobalOutboundBytes(bytes);
+        } else {
+            fallbackOutboundTraffic.refund(bytes);
+        }
+    }
+
+    private long getGlobalOutboundAvailableBytes() {
+        return connectionManager != null
+                ? connectionManager.getGlobalOutboundAvailableBytes()
+                : fallbackOutboundTraffic.availableBytes();
+    }
+
+    private byte[] resolveLocalPeerId() {
+        if (localPeerId != null) {
+            return localPeerId;
+        }
+        return connectionManager == null ? null : connectionManager.getSelfPeerId();
+    }
+
     private String peerId;// 节点ID
     private long connectionId;// 连接ID
     private volatile InetSocketAddress remoteAddress;  // 远程地址,支持连接迁移
     @com.fasterxml.jackson.annotation.JsonIgnore
     @lombok.ToString.Exclude
     private SessionCipher sessionCipher;
-    @com.fasterxml.jackson.annotation.JsonIgnore
-    @lombok.ToString.Exclude
-    private byte[] sharedSecret;//共享加密密钥
     private volatile boolean expired = false;//是否过期
     private volatile long lastSeen = System.currentTimeMillis();//最后访问时间
     private boolean isOutbound;// 是否出站连接
@@ -62,19 +148,41 @@ public class QuicConnection implements QuicConnectionInterFace {
     private RelayPath relayPath;
 
     public void setRelayPath(RelayPath path) {
-        this.relayPath = path;
-        if (path != null) {
-            int mtu = RelayTransport.INNER_DATAGRAM_BYTES;
-            pathMtuEstimator = new PathMtuEstimator(mtu, mtu, mtu);
-            MAX_FRAME_PAYLOAD = pathMtuEstimator.currentPayloadBytes();
+        senderLock.lock();
+        try {
+            this.relayPath = path;
+            if (path != null) {
+                int mtu = RelayTransport.INNER_DATAGRAM_BYTES;
+                pathMtuEstimator = new PathMtuEstimator(mtu, mtu, mtu);
+                MAX_FRAME_PAYLOAD = pathMtuEstimator.currentPayloadBytes();
+            }
+        } finally {
+            senderLock.unlock();
         }
     }
 
-    public synchronized void flushDelayedAcks() {
-        long now = System.currentTimeMillis();
-        for (ReceiveQuicData data : receiveDataMap.values()) {
-            QuicFrame ack = data.pollDelayedAck(now, localRwnd.get());
-            if (ack != null) {
+    public void flushDelayedAcks() {
+        List<QuicFrame> pendingAcks = null;
+        receiverLock.lock();
+        try {
+            if (expired) {
+                return;
+            }
+            long now = System.currentTimeMillis();
+            for (ReceiveQuicData data : receiveDataMap.values()) {
+                QuicFrame ack = data.pollDelayedAck(now, localRwnd.get());
+                if (ack != null) {
+                    if (pendingAcks == null) {
+                        pendingAcks = new ArrayList<>();
+                    }
+                    pendingAcks.add(ack);
+                }
+            }
+        } finally {
+            receiverLock.unlock();
+        }
+        if (pendingAcks != null) {
+            for (QuicFrame ack : pendingAcks) {
                 sendFrameWithoutResponse(ack);
             }
         }
@@ -96,7 +204,12 @@ public class QuicConnection implements QuicConnectionInterFace {
     /** 坏数据数据阈值（超过则标记连接失效） */
     private static final int EXPIRED_DATA_THRESHOLD = 3;
     /** 坏数据 发送坏数据+接收坏数据 */
-    private volatile int expiredDataCount = 0;
+    private final AtomicInteger expiredDataCount = new AtomicInteger(0);
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    @lombok.EqualsAndHashCode.Exclude
+    private final Object statsLock = new Object();
 
     // 发送完成记录：键为数据ID，值为发送完成时间或过期时间
     private Map<Long, Long> sendMap = transferHistory();
@@ -176,42 +289,44 @@ public class QuicConnection implements QuicConnectionInterFace {
         return expectedAddress.equals(incomingAddress);
     }
 
-    public synchronized QuicConnectionStats snapshotStats(long now) {
-        long elapsedMillis = Math.max(1, now - lastStatsTime);
-        long currentSentBytes = sentBytes.get();
-        long currentReceivedBytes = receivedBytes.get();
-        sendBytesPerSecond = (currentSentBytes - lastStatsSentBytes) * 1000.0 / elapsedMillis;
-        receiveBytesPerSecond = (currentReceivedBytes - lastStatsReceivedBytes) * 1000.0 / elapsedMillis;
-        lastStatsTime = now;
-        lastStatsSentBytes = currentSentBytes;
-        lastStatsReceivedBytes = currentReceivedBytes;
+    public QuicConnectionStats snapshotStats(long now) {
+        synchronized (statsLock) {
+            long elapsedMillis = Math.max(1, now - lastStatsTime);
+            long currentSentBytes = sentBytes.get();
+            long currentReceivedBytes = receivedBytes.get();
+            sendBytesPerSecond = (currentSentBytes - lastStatsSentBytes) * 1000.0 / elapsedMillis;
+            receiveBytesPerSecond = (currentReceivedBytes - lastStatsReceivedBytes) * 1000.0 / elapsedMillis;
+            lastStatsTime = now;
+            lastStatsSentBytes = currentSentBytes;
+            lastStatsReceivedBytes = currentReceivedBytes;
 
-        return new QuicConnectionStats(
-                peerId,
-                connectionId,
-                remoteAddress == null ? "" : remoteAddress.toString(),
-                isOutbound,
-                expired,
-                lastSeen,
-                Math.max(0, now - lastActivityTime),
-                currentSentBytes,
-                currentReceivedBytes,
-                sendBytesPerSecond,
-                receiveBytesPerSecond,
-                lastRttMillis,
-                remoteRwnd.get(),
-                localRwnd.get(),
-                congestionWindow.get(),
-                congestionWindow.getSlowStartThreshold(),
-                frameSendQueue.getPendingSizeMB(),
-                frameSendQueue.getSentUnAckedSizeMB(),
-                frameSendQueue.getSentUnAckedSize(),
-                MAX_FRAME_PAYLOAD,
-                pathMtuEstimator.currentDatagramBytes(),
-                QuicConnectionManager.getGlobalOutboundAvailableBytes());
+            return new QuicConnectionStats(
+                    peerId,
+                    connectionId,
+                    remoteAddress == null ? "" : remoteAddress.toString(),
+                    isOutbound,
+                    expired,
+                    lastSeen,
+                    Math.max(0, now - lastActivityTime),
+                    currentSentBytes,
+                    currentReceivedBytes,
+                    sendBytesPerSecond,
+                    receiveBytesPerSecond,
+                    lastRttMillis,
+                    remoteRwnd.get(),
+                    localRwnd.get(),
+                    congestionWindow.get(),
+                    congestionWindow.getSlowStartThreshold(),
+                    frameSendQueue.getPendingSizeMB(),
+                    frameSendQueue.getSentUnAckedSizeMB(),
+                    frameSendQueue.getSentUnAckedSize(),
+                    MAX_FRAME_PAYLOAD,
+                    pathMtuEstimator.currentDatagramBytes(),
+                    getGlobalOutboundAvailableBytes());
+        }
     }
 
-    public synchronized void handleFrame(QuicFrame quicFrame) {
+    public void handleFrame(QuicFrame quicFrame) {
         if (expired) {
             return;
         }
@@ -263,11 +378,32 @@ public class QuicConnection implements QuicConnectionInterFace {
         }
     }
 
+    private record DataFrameOutcome(boolean disconnectExpired, QuicFrame replyFrame, boolean shouldRelease) {
+    }
+
     private void handleDataFrame(QuicFrame quicFrame) {
-        if (expired) {
-            // 发送下线帧
+        DataFrameOutcome outcome;
+        receiverLock.lock();
+        try {
+            outcome = handleDataFrameLocked(quicFrame);
+        } finally {
+            receiverLock.unlock();
+        }
+        if (outcome.disconnectExpired()) {
             disConnectRemoteByPeerId(peerId);
             return;
+        }
+        if (outcome.replyFrame() != null) {
+            sendFrameWithoutResponse(outcome.replyFrame());
+        }
+        if (outcome.shouldRelease() && receiverLock.getHoldCount() == 0) {
+            release();
+        }
+    }
+
+    private DataFrameOutcome handleDataFrameLocked(QuicFrame quicFrame) {
+        if (expired) {
+            return new DataFrameOutcome(true, null, false);
         }
         // 已处理或已过期的数据直接取消，避免重复扣减接收窗口。
         Long finished = receiveMap.get(quicFrame.getDataId());
@@ -276,80 +412,76 @@ public class QuicConnection implements QuicConnectionInterFace {
             if (finished > 0) {
                 reply.setFrameType(QuicFrameEnum.ALL_ACK_FRAME.getCode());
             }
-            sendFrameWithoutResponse(reply);
-            return;
+            return new DataFrameOutcome(false, reply, false);
         }
         // ========== 1. 基础参数准备 ==========
         long dataId = quicFrame.getDataId();
         int framePayloadSize = quicFrame.getFrameTotalLength();
-        ReceiveQuicData receiveQuicData = null;
-        receiveQuicData = receiveDataMap.get(quicFrame.getDataId());
+        ReceiveQuicData receiveQuicData = receiveDataMap.get(dataId);
         if (receiveQuicData != null) {
             // 检查接收中的数据是否已过期。
             if (System.currentTimeMillis() - receiveQuicData.getStartReceiveTime() > receiveQuicData.getExpireTime()) {
-                log.warn("[数据过期] dataId={}已过期，丢弃帧", quicFrame.getDataId());
-                sendFrameWithoutResponse(buildCancelFrame(quicFrame, localRwnd.get()));
-                receiveDataMap.remove(quicFrame.getDataId());
-                releaseReservedReceiveWindow(quicFrame.getDataId());
-                return;
+                log.warn("[数据过期] dataId={}已过期，丢弃帧", dataId);
+                receiveDataMap.remove(dataId);
+                releaseReservedReceiveWindow(dataId);
+                return new DataFrameOutcome(false, buildCancelFrame(quicFrame, localRwnd.get()), false);
             }
         } else {
             if (receiveDataMap.size() >= 16) {
-                sendFrameWithoutResponse(buildCancelFrame(quicFrame, localRwnd.get()));
-                return;
+                return new DataFrameOutcome(false, buildCancelFrame(quicFrame, localRwnd.get()), false);
             }
             int memory = Math.multiplyExact(quicFrame.getTotal(), QuicFrame.MAX_FRAME_TOTAL_LENGTH + 256);
-            if (!TransportMemoryBudget.reserve(memory)) {
-                sendFrameWithoutResponse(buildCancelFrame(quicFrame, localRwnd.get()));
-                return;
+            if (!memoryBudget.reserve(memory)) {
+                return new DataFrameOutcome(false, buildCancelFrame(quicFrame, localRwnd.get()), false);
             }
             receiveMemory.put(dataId, memory);
             receiveQuicData = new ReceiveQuicData();
-            receiveQuicData.setDataId(quicFrame.getDataId());
+            receiveQuicData.setDataId(dataId);
             receiveQuicData.setConnectionId(quicFrame.getConnectionId());
             receiveQuicData.setTotal(quicFrame.getTotal());
             receiveQuicData.setRemoteAddress(quicFrame.getRemoteAddress());
             receiveQuicData.setStartReceiveTime(System.currentTimeMillis());
             receiveQuicData.setExpireTime(TRANSFER_LIFETIME_MS);
-            receiveDataMap.put(quicFrame.getDataId(), receiveQuicData);
+            receiveDataMap.put(dataId, receiveQuicData);
         }
         boolean newInboundFrame = !receiveQuicData.hasReceivedSequence(quicFrame.getSequence());
         // 仅对非空业务帧扣减窗口
         if (framePayloadSize > 0 && newInboundFrame) {
             // 窗口不足 → 缓存或拒绝
             if (!deductLocalWindow(framePayloadSize)) {
-                handleWindowNotEnough(quicFrame);
-                return;
+                QuicFrame replyFrame = handleWindowNotEnough(quicFrame);
+                return new DataFrameOutcome(false, replyFrame, shouldReleaseAfterReceiverError());
             }
             reserveReceiveWindow(dataId, framePayloadSize);
             log.debug("[窗口扣减成功] dataId={}，扣减{}B，剩余窗口{}B",
-                    quicFrame.getDataId(), framePayloadSize, localRwnd.get());
+                    dataId, framePayloadSize, localRwnd.get());
         }
         ReceiveResult receiveResult = receiveQuicData.handleFrame(quicFrame, localRwnd.get());
         // 接收窗口在数据完成、失败或过期后统一回补。
         if (!receiveResult.isSuccess()) {
-            receiveDataMap.remove(quicFrame.getDataId());
+            receiveDataMap.remove(dataId);
             releaseReservedReceiveWindow(dataId);
-            sendFrameWithoutResponse(buildCancelFrame(quicFrame, localRwnd.get()));
-            return;
+            return new DataFrameOutcome(false, buildCancelFrame(quicFrame, localRwnd.get()), false);
         }
         if (receiveResult.isCompleted()) {
             releaseReservedReceiveWindow(dataId);
             boolean delivered = deliverCompletedData(receiveQuicData, quicFrame);
-            receiveDataMap.remove(quicFrame.getDataId());
+            receiveDataMap.remove(dataId);
             if (!delivered) {
-                sendFrameWithoutResponse(buildCancelFrame(quicFrame, localRwnd.get()));
-                return;
+                return new DataFrameOutcome(false, buildCancelFrame(quicFrame, localRwnd.get()),
+                        shouldReleaseAfterReceiverError());
             }
-            receiveMap.put(quicFrame.getDataId(), System.currentTimeMillis());
+            receiveMap.put(dataId, System.currentTimeMillis());
         }
-        QuicFrame ackFrame = receiveResult.getAckFrame();
-        if (ackFrame != null) {
-            sendFrameWithoutResponse(ackFrame);
-        }
+        return new DataFrameOutcome(false, receiveResult.getAckFrame(), shouldReleaseAfterReceiverError());
     }
 
-    /** 解密并解析重组后的消息，优先交付给等待响应的调用方，其余送入消费队列。 */
+    private boolean shouldReleaseAfterReceiverError() {
+        return !expired && (expiredDataCount.get() >= EXPIRED_DATA_THRESHOLD
+                || maliciousFrameCount.get() >= EXPIRED_DATA_THRESHOLD);
+    }
+
+    /** 解析已由传输层 SessionCipher 认证解密并重组的消息，优先交付等待响应的调用方，其余送入消费队列。 */
     private boolean deliverCompletedData(ReceiveQuicData receiveQuicData, QuicFrame sourceFrame) {
         byte[] combinedFullData = receiveQuicData.getCombinedFullData();
         if (combinedFullData == null) {
@@ -358,49 +490,26 @@ public class QuicConnection implements QuicConnectionInterFace {
             return false;
         }
         try {
-            byte[] plainData = decryptApplicationData(combinedFullData);
-            QuicMsg quicMsg = QuicMsg.fromWire(connectionId, sourceFrame.getDataId(), plainData);
-            return QuicDataProcessor.completeResponse(quicMsg) || pushCompleteMsg(quicMsg);
+            QuicMsg quicMsg = QuicMsg.fromWire(connectionId, sourceFrame.getDataId(), combinedFullData);
+            return (connectionManager != null && connectionManager.completeResponse(quicMsg))
+                    || transportState.pushCompleteMsg(quicMsg);
         } catch (Exception e) {
-            expiredDataCount++;
-            log.error("[decrypt received data failed] connectionId={} peerId={} dataId={} badDataCount={}",
-                    connectionId, peerId, sourceFrame.getDataId(), expiredDataCount, e);
+            int badCount = expiredDataCount.incrementAndGet();
+            log.error("[decode received data failed] connectionId={} peerId={} dataId={} badDataCount={}",
+                    connectionId, peerId, sourceFrame.getDataId(), badCount, e);
             InetSocketAddress errorRemoteAddress = sourceFrame.getRemoteAddress() == null
                     ? remoteAddress
                     : sourceFrame.getRemoteAddress();
-            P2PTransferErrorEvents.publish(P2PTransferErrorRecord.now(
+            transferErrorEvents.publish(P2PTransferErrorRecord.now(
                     peerId,
                     errorRemoteAddress == null ? "" : errorRemoteAddress.toString(),
                     P2PErrorCode.RECEIVE_DECRYPT_FAILED,
-                    "decrypt received data failed",
+                    "decode received data failed",
                     sourceFrame.getDataId(),
                     connectionId,
                     e));
-            if (expiredDataCount >= EXPIRED_DATA_THRESHOLD) {
-                release();
-            }
             return false;
         }
-    }
-
-    private byte[] encryptApplicationData(byte[] plainData) throws Exception {
-        if (plainData == null || plainData.length == 0) {
-            return plainData;
-        }
-        if (!QuicConnectionManager.isValidSharedSecretMaterial(sharedSecret)) {
-            throw new IllegalStateException("sharedSecret negotiation not completed");
-        }
-        return aesGcmEncrypt(deriveAesKey(sharedSecret), plainData);
-    }
-
-    private byte[] decryptApplicationData(byte[] encryptedData) throws Exception {
-        if (encryptedData == null || encryptedData.length == 0) {
-            return encryptedData;
-        }
-        if (!QuicConnectionManager.isValidSharedSecretMaterial(sharedSecret)) {
-            throw new IllegalStateException("sharedSecret negotiation not completed");
-        }
-        return aesGcmDecrypt(deriveAesKey(sharedSecret), encryptedData);
     }
 
     private boolean deductLocalWindow(int bytes) {
@@ -445,7 +554,7 @@ public class QuicConnection implements QuicConnectionInterFace {
     private void releaseReservedReceiveWindow(long dataId) {
         Integer memory = receiveMemory.remove(dataId);
         if (memory != null) {
-            TransportMemoryBudget.release(memory);
+            memoryBudget.release(memory);
         }
         AtomicInteger reserved = receiveWindowReservations.remove(dataId);
         if (reserved == null) {
@@ -463,17 +572,16 @@ public class QuicConnection implements QuicConnectionInterFace {
         long dataId = quicFrame.getDataId();
         int sequence = quicFrame.getSequence();
         int i = quicFrame.readAckFrameWindowSize();//窗口大小
-        SendQuicData sendQuicData = unAckedDataMap.get(dataId);
         boolean acked = false;
-        int ackedBytes = 0;
-        if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
-            try {
-                //加锁
-                senderLock.lock();
+        senderLock.lock();
+        try {
+            SendQuicData sendQuicData = unAckedDataMap.get(dataId);
+            if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
                 //修改远程窗口 将远程窗口 设置为i
                 updateRemoteReceiveWindow(i);
                 //通知数据来处理
                 boolean isCompleted = sendQuicData.onAckReceived(sequence);
+                int ackedBytes;
                 if (isCompleted) {
                     //立即删除不做任何判断
                     removeSendData(dataId);
@@ -485,14 +593,15 @@ public class QuicConnection implements QuicConnectionInterFace {
                     //通知队列
                     ackedBytes = frameSendQueue.ackFrame(dataId, sequence);
                 }
-                acked = ackedBytes > 0;
-            } finally {
-                //解锁
-                senderLock.unlock();
+                if (ackedBytes > 0) {
+                    onAckedOutboundBytes(ackedBytes);
+                    acked = true;
+                }
             }
+        } finally {
+            senderLock.unlock();
         }
         if (acked) {
-            onAckedOutboundBytes(ackedBytes);
             pickUnAckedFrames();
         }
     }
@@ -510,13 +619,11 @@ public class QuicConnection implements QuicConnectionInterFace {
         long dataId = quicFrame.getDataId();
         int i = quicFrame.readAckFrameWindowSize();//窗口大小
         log.info("handleAllACKFrame接收方窗口{}", i);
-        SendQuicData sendQuicData = unAckedDataMap.get(dataId);
         boolean acked = false;
-        int ackedBytes = 0;
-        if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
-            try {
-                //加锁
-                senderLock.lock();
+        senderLock.lock();
+        try {
+            SendQuicData sendQuicData = unAckedDataMap.get(dataId);
+            if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
                 //修改远程窗口 将远程窗口 设置为i
                 updateRemoteReceiveWindow(i);
                 //将这个ID加入到已经发送
@@ -524,15 +631,16 @@ public class QuicConnection implements QuicConnectionInterFace {
                 //立即删除不做任何判断
                 removeSendData(dataId);
                 //通知队列
-                ackedBytes = frameSendQueue.ackAllFramesByDataId(dataId);
-                acked = ackedBytes > 0;
-            } finally {
-                //解锁
-                senderLock.unlock();
+                int ackedBytes = frameSendQueue.ackAllFramesByDataId(dataId);
+                if (ackedBytes > 0) {
+                    onAckedOutboundBytes(ackedBytes);
+                    acked = true;
+                }
             }
+        } finally {
+            senderLock.unlock();
         }
         if (acked) {
-            onAckedOutboundBytes(ackedBytes);
             pickUnAckedFrames();
         }
     }
@@ -541,16 +649,16 @@ public class QuicConnection implements QuicConnectionInterFace {
         long dataId = quicFrame.getDataId();
         int i = quicFrame.readBatchAckFrameWindowSize();
         log.debug("handleBatchACKFrame 窗口大小是{}", i);
-        SendQuicData sendQuicData = unAckedDataMap.get(dataId);
-        int ackedBytes = 0;
-        if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
-            try {
-                //加锁
-                senderLock.lock();
+        boolean acked = false;
+        senderLock.lock();
+        try {
+            SendQuicData sendQuicData = unAckedDataMap.get(dataId);
+            if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
                 //修改远程窗口 将远程窗口 设置为i
                 updateRemoteReceiveWindow(i);
                 int[] ints = quicFrame.readBatchAckFrameSequences();
                 AckResult ackResult = sendQuicData.handleBatchACKFrame(ints);
+                int ackedBytes = 0;
                 if (ackResult.isSuccess()) {
                     boolean completed = ackResult.isCompleted();
                     if (completed) {
@@ -564,25 +672,28 @@ public class QuicConnection implements QuicConnectionInterFace {
                         ackedBytes = frameSendQueue.batchAckFrame(dataId, ints);
                     }
                 }
-            } finally {
-                //解锁
-                senderLock.unlock();
+                if (ackedBytes > 0) {
+                    onAckedOutboundBytes(ackedBytes);
+                    acked = true;
+                }
             }
+        } finally {
+            senderLock.unlock();
         }
-        if (ackedBytes > 0) {
-            onAckedOutboundBytes(ackedBytes);
+        if (acked) {
             pickUnAckedFrames();
         }
     }
 
     private void handleBitMapACKFrame(QuicFrame quicFrame) {
         long dataId = quicFrame.getDataId();
-        SendQuicData sendQuicData = unAckedDataMap.get(dataId);
-        int ackedBytes = 0;
-        if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
-            try {
-                senderLock.lock();
+        boolean acked = false;
+        senderLock.lock();
+        try {
+            SendQuicData sendQuicData = unAckedDataMap.get(dataId);
+            if (sendQuicData != null && !sendQuicData.isExpired() && !sendQuicData.isCompleted()) {
                 AckResult ackResult = sendQuicData.handleBitMapACKFrame(quicFrame.getPayload());
+                int ackedBytes = 0;
                 if (ackResult.isSuccess()) {
                     updateRemoteReceiveWindow(ackResult.getReceiveWindow());
                     if (ackResult.isCompleted()) {
@@ -593,22 +704,28 @@ public class QuicConnection implements QuicConnectionInterFace {
                         ackedBytes = frameSendQueue.batchAckFrame(dataId, ackResult.getNewlyAckedSequences());
                     }
                 }
-            } finally {
-                senderLock.unlock();
+                if (ackedBytes > 0) {
+                    onAckedOutboundBytes(ackedBytes);
+                    acked = true;
+                }
             }
+        } finally {
+            senderLock.unlock();
         }
-        if (ackedBytes > 0) {
-            onAckedOutboundBytes(ackedBytes);
+        if (acked) {
             pickUnAckedFrames();
         }
     }
 
     private void handleUpdateWindowFrame(QuicFrame quicFrame) {
-        long dataId = quicFrame.getDataId();
         int i = quicFrame.readAckFrameWindowSize();//窗口大小
         log.info("handleUpdateWindowFrame接收方窗口{}", i);
-        //设置窗口
-        updateRemoteReceiveWindow(i);
+        senderLock.lock();
+        try {
+            updateRemoteReceiveWindow(i);
+        } finally {
+            senderLock.unlock();
+        }
         pickUnAckedFrames();
     }
 
@@ -646,48 +763,57 @@ public class QuicConnection implements QuicConnectionInterFace {
     }
 
     /**
-     * 释放连接  停止所有的数据发送
+     * 释放连接  停止所有的数据发送（严格按 senderLock -> receiverLock 顺序加锁，避免死锁）
      */
-    public synchronized void release() {
-        if (expired) {
-            return;
-        }
-        receiveMemory.values().forEach(TransportMemoryBudget::release);
-        receiveMemory.clear();
-        sendMemory.values().forEach(TransportMemoryBudget::release);
-        sendMemory.clear();
-        windowWaitQueue.clear();
-        pingSendTimeMap.clear();
-        sendMap.clear();
-        receiveMap.clear();
-        if (sharedSecret != null) {
-            Arrays.fill(sharedSecret, (byte) 0);
-        }
-        if (sessionCipher != null) {
-            sessionCipher.close();
-        }
+    public void release() {
+        senderLock.lock();
+        try {
+            receiverLock.lock();
+            try {
+                if (expired) {
+                    return;
+                }
+                expired = true;
+                receiveMemory.values().forEach(memoryBudget::release);
+                receiveMemory.clear();
+                sendMemory.values().forEach(memoryBudget::release);
+                sendMemory.clear();
+                windowWaitQueue.clear();
+                pingSendTimeMap.clear();
+                sendMap.clear();
+                receiveMap.clear();
+                if (sessionCipher != null) {
+                    sessionCipher.close();
+                }
 
-        expired = true;
+                //发送数据
+                unAckedDataMap.clear();
+                unAckedDataSet.clear();
+                frameSendQueue.clear();
 
-        //发送数据
-        unAckedDataMap.clear();
-        unAckedDataSet.clear();
-        frameSendQueue.clear();
-
-        //接收数据
-        receiveDataMap.clear();
-        receiveWindowReservations.clear();
+                //接收数据
+                receiveDataMap.clear();
+                receiveWindowReservations.clear();
+            } finally {
+                receiverLock.unlock();
+            }
+        } finally {
+            senderLock.unlock();
+        }
     }
 
     /**
      * 给目标节点发送ping
      */
-    public synchronized void ping() {
+    public void ping() {
+        if (expired) {
+            return;
+        }
         //发送ping
         QuicFrame pingFrame = new QuicFrame();
         try {
             // 主动发送PING帧
-            long dataId = ID_Generator.nextId();
+            long dataId = transportState.nextId();
             pingFrame.setConnectionId(connectionId);
             pingFrame.setDataId(dataId);
             pingFrame.setFrameType(QuicFrameEnum.PING_FRAME.getCode());
@@ -703,26 +829,31 @@ public class QuicConnection implements QuicConnectionInterFace {
     }
 
     /**
-     * 清理过期数据（发送/接收）
-     * 1. 清理逻辑：每秒最多执行1次（减轻性能压力）
-     * 2. 发送数据：超时未确认 → 标记重传/删除；过期（超期未完成）→ 直接删除+窗口回补
-     * 3. 接收数据：超期未完成重组 → 删除+窗口回补
-     * 4. 坏数据计数：超过阈值则标记连接失效
+     * 清理过期数据（发送/接收分别独立加锁，互不阻塞）
      */
-    public synchronized void cleanExpiredData() {
-        // 1. 频率控制：每秒最多清理1次，避免高频执行
+    public void cleanExpiredData() {
         long currentTime = System.currentTimeMillis();
-        // 连接已过期，直接返回（无需清理）
         if (expired) {
             return;
         }
         try {
-            // ========== 第一步：清理过期的发送数据 ==========
-            cleanExpiredSendData(currentTime);
+            senderLock.lock();
+            try {
+                if (!expired) {
+                    cleanExpiredSendData(currentTime);
+                }
+            } finally {
+                senderLock.unlock();
+            }
 
-            // ========== 第二步：清理过期的接收数据 ==========
-            cleanExpiredReceiveData(currentTime);
-
+            receiverLock.lock();
+            try {
+                if (!expired) {
+                    cleanExpiredReceiveData(currentTime);
+                }
+            } finally {
+                receiverLock.unlock();
+            }
         } catch (Exception e) {
             log.error("[清理过期数据异常] connectionId={}", connectionId, e);
         }
@@ -765,7 +896,7 @@ public class QuicConnection implements QuicConnectionInterFace {
                 receiveMap.put(dataId, -currentTime); // 传输失败时，不能向发送方确认数据已送达。
                 // 坏数据计数+1
                 releaseReservedReceiveWindow(dataId);
-                expiredDataCount++;
+                expiredDataCount.incrementAndGet();
             }
         }
     }
@@ -835,7 +966,7 @@ public class QuicConnection implements QuicConnectionInterFace {
                 removeSendData(dataId);
                 sendMap.put(dataId, currentTime); // 标记为已处理
                 // 坏数据计数+1
-                expiredDataCount++;
+                expiredDataCount.incrementAndGet();
             }
         }
     }
@@ -848,7 +979,7 @@ public class QuicConnection implements QuicConnectionInterFace {
         if (dataId != null) {
             Integer memory = sendMemory.remove(dataId);
             if (memory != null) {
-                TransportMemoryBudget.release(memory);
+                memoryBudget.release(memory);
             }
         }
         // 前置null校验：避免无意义的移除操作，同时打日志便于排查
@@ -940,14 +1071,14 @@ public class QuicConnection implements QuicConnectionInterFace {
     @Override
     public byte[] sendData(String peerId, ProtocolEnum protocol, byte[] sendMsg, int time) {
         try {
-            P2PMessage p2PMessage = newRequestMessage(SelfPeer.getId(), protocol, sendMsg);
+            P2PMessage p2PMessage = newRequestMessage(resolveLocalPeerId(), protocol, sendMsg);
             byte[] serialize = p2PMessage.serialize();
             String requestId = bytesToHex(p2PMessage.getRequestId());
             CompletableFuture<P2PMessage> responseFuture = null;
             if (protocol.isHasResponse()) {
                 responseFuture = new CompletableFuture<>();
-                MSG_EXPECTED_CONNECTIONS.put(requestId, connectionId);
-                MSG_RESPONSE_FUTURECACHE.put(requestId, responseFuture);
+                transportState.getMsgExpectedConnections().put(requestId, connectionId);
+                transportState.getMsgResponseFutureCache().put(requestId, responseFuture);
             }
             sendData(serialize);
             if (protocol.isHasResponse()) {
@@ -956,8 +1087,8 @@ public class QuicConnection implements QuicConnectionInterFace {
                     log.debug("返回结果时间{}", System.currentTimeMillis());
                     return data;
                 } finally {
-                    MSG_RESPONSE_FUTURECACHE.invalidate(requestId);
-                    MSG_EXPECTED_CONNECTIONS.invalidate(requestId);
+                    transportState.getMsgResponseFutureCache().invalidate(requestId);
+                    transportState.getMsgExpectedConnections().invalidate(requestId);
                 }
             } else {
                 return null;
@@ -968,69 +1099,71 @@ public class QuicConnection implements QuicConnectionInterFace {
         }
     }
 
-    /** 为消息预留传输内存，再按路径负载上限分片入队，等待发送与确认。 */
+    /** 为消息预留传输内存，再按路径负载上限分片入队，等待发送与确认（传输层已由 SessionCipher 逐帧加密认证）。 */
     @Override
-    public synchronized void sendData(byte[] data) {
-        if (data == null || data.length == 0 || data.length > 8_100_000 || unAckedDataMap.size() >= 32
-                || unAckedDataMap.values().stream()
-                        .mapToLong(value -> value.getFrameArray() == null ? 0
-                                : (long) value.getFrameArray().length * QuicFrame.MAX_FRAME_TOTAL_LENGTH)
-                        .sum() + data.length > 16L * 1024 * 1024) {
-            throw new IllegalArgumentException("Per-connection send budget exceeded");
-        }
-        if (expired) {
-            log.warn("[send data skipped] connectionId={} peerId={} is expired", connectionId, peerId);
-            return;
-        }
-        byte[] wireData;
+    public void sendData(byte[] data) {
+        boolean shouldDispatch = false;
+        senderLock.lock();
         try {
-            wireData = encryptApplicationData(data);
-        } catch (Exception e) {
-            log.error("[encrypt send data failed] connectionId={} peerId={}", connectionId, peerId, e);
-            return;
-        }
-        long dataId = ID_Generator.nextId();
-        int memory = Math.addExact(wireData.length * 2,
-                ((wireData.length + MAX_FRAME_PAYLOAD - 1) / MAX_FRAME_PAYLOAD) * 256);
-        if (!TransportMemoryBudget.reserve(memory)) {
-            throw new IllegalStateException("Global transport memory budget reached");
-        }
-        sendMemory.put(dataId, memory);
-        SendQuicData sendQuicData;
-        try {
-            sendQuicData = buildSendData(connectionId, dataId, wireData, remoteAddress, MAX_FRAME_PAYLOAD);
-        } catch (RuntimeException failed) {
-            removeSendData(dataId);
-            throw failed;
-        }
+            if (data == null || data.length == 0 || data.length > 8_100_000 || unAckedDataMap.size() >= 32
+                    || unAckedDataMap.values().stream()
+                            .mapToLong(value -> value.getFrameArray() == null ? 0
+                                    : (long) value.getFrameArray().length * QuicFrame.MAX_FRAME_TOTAL_LENGTH)
+                            .sum() + data.length > 16L * 1024 * 1024) {
+                throw new IllegalArgumentException("Per-connection send budget exceeded");
+            }
+            if (expired) {
+                log.warn("[send data skipped] connectionId={} peerId={} is expired", connectionId, peerId);
+                return;
+            }
+            long dataId = transportState.nextId();
+            int memory = Math.addExact(data.length * 2,
+                    ((data.length + MAX_FRAME_PAYLOAD - 1) / MAX_FRAME_PAYLOAD) * 256);
+            if (!memoryBudget.reserve(memory)) {
+                throw new IllegalStateException("Global transport memory budget reached");
+            }
+            sendMemory.put(dataId, memory);
+            SendQuicData sendQuicData;
+            try {
+                sendQuicData = buildSendData(connectionId, dataId, data, remoteAddress, MAX_FRAME_PAYLOAD);
+            } catch (RuntimeException failed) {
+                removeSendData(dataId);
+                throw failed;
+            }
 
-        sendQuicData.setSendTime(System.currentTimeMillis());
-        // 发送超时计算：结合最近RTT和数据分片数量，避免固定超时导致误重传。
-        int sendTimeoutMillis = calculateSendTimeoutMillis(wireData.length);
-        sendQuicData.setTimeout(sendTimeoutMillis);
-        sendQuicData.setExpireTime(TRANSFER_LIFETIME_MS);
+            sendQuicData.setSendTime(System.currentTimeMillis());
+            // 发送超时计算：结合最近RTT和数据分片数量，避免固定超时导致误重传。
+            int sendTimeoutMillis = calculateSendTimeoutMillis(data.length);
+            sendQuicData.setTimeout(sendTimeoutMillis);
+            sendQuicData.setExpireTime(TRANSFER_LIFETIME_MS);
 
-        //存入未确认数据映射（唯一存储位置）
-        unAckedDataMap.put(dataId, sendQuicData);//存数据
-        unAckedDataSet.offerLast(dataId); // 再存ID到队尾
+            //存入未确认数据映射（唯一存储位置）
+            unAckedDataMap.put(dataId, sendQuicData);//存数据
+            unAckedDataSet.offerLast(dataId); // 再存ID到队尾
 
-        // 构建帧元数据列表（仅传元数据，不传完整帧）
-        List<BoundedFrameSendQueue.FrameMeta> frameMetas = new ArrayList<>();
-        for (QuicFrame frame : sendQuicData.getFrameArray()) {
-            frameMetas.add(new BoundedFrameSendQueue.FrameMeta(
-                    frame.getDataId(),
-                    frame.getSequence(),
-                    frame.getFrameTotalLength()));
+            // 构建帧元数据列表（仅传元数据，不传完整帧）
+            List<BoundedFrameSendQueue.FrameMeta> frameMetas = new ArrayList<>();
+            for (QuicFrame frame : sendQuicData.getFrameArray()) {
+                frameMetas.add(new BoundedFrameSendQueue.FrameMeta(
+                        frame.getDataId(),
+                        frame.getSequence(),
+                        frame.getFrameTotalLength()));
+            }
+            // 批量入队元数据
+            boolean enqueueSuccess = frameSendQueue.batchEnqueuePending(frameMetas, PRIORITY_NORMAL);
+            if (!enqueueSuccess) {
+                frameSendQueue.expireDataById(dataId);
+                removeSendData(dataId);
+                log.warn("[发送数据入队失败] dataId={} size={}B，已清理待发送数据", dataId, data.length);
+                return;
+            }
+            shouldDispatch = true;
+        } finally {
+            senderLock.unlock();
         }
-        // 批量入队元数据
-        boolean enqueueSuccess = frameSendQueue.batchEnqueuePending(frameMetas, PRIORITY_NORMAL);
-        if (!enqueueSuccess) {
-            frameSendQueue.expireDataById(dataId);
-            removeSendData(dataId);
-            log.warn("[发送数据入队失败] dataId={} size={}B，已清理待发送数据", dataId, data.length);
-            return;
+        if (shouldDispatch) {
+            pickUnAckedFrames();
         }
-        pickUnAckedFrames();
     }
 
     /**
@@ -1061,12 +1194,12 @@ public class QuicConnection implements QuicConnectionInterFace {
 
             int pacingBytes = calculatePacingBytes(nextFrameBytes);
             int requestedBytes = Math.min(availableBytes, pacingBytes);
-            int reservedBytes = QuicConnectionManager.reserveGlobalOutboundBytes(requestedBytes);
+            int reservedBytes = reserveGlobalOutboundBytes(requestedBytes);
             if (reservedBytes >= nextFrameBytes) {
                 return reservedBytes;
             }
 
-            QuicConnectionManager.refundGlobalOutboundBytes(reservedBytes);
+            refundGlobalOutboundBytes(reservedBytes);
             return 0;
         } finally {
             senderLock.unlock();
@@ -1095,15 +1228,22 @@ public class QuicConnection implements QuicConnectionInterFace {
         remoteRwnd.set(normalizedWindow);
     }
 
-    public synchronized void pickUnAckedFrames() {
-        if (expired || frameSendQueue.isPendingEmpty()) {
-            return;
+    public void pickUnAckedFrames() {
+        List<QuicFrame> quicFrames;
+        int reservedBytes;
+        senderLock.lock();
+        try {
+            if (expired || frameSendQueue.isPendingEmpty()) {
+                return;
+            }
+            reservedBytes = calculateAvailableSendBytes();
+            if (reservedBytes <= 0) {
+                return;
+            }
+            quicFrames = frameSendQueue.takePendingToSent(reservedBytes);
+        } finally {
+            senderLock.unlock();
         }
-        int reservedBytes = calculateAvailableSendBytes();
-        if (reservedBytes <= 0) {
-            return;
-        }
-        List<QuicFrame> quicFrames = frameSendQueue.takePendingToSent(reservedBytes);
         int submittedBytes = 0;
         for (QuicFrame quicFrame : quicFrames) {
             if (sendFrameWithoutResponse(quicFrame)) {
@@ -1111,7 +1251,7 @@ public class QuicConnection implements QuicConnectionInterFace {
             }
         }
         if (reservedBytes > submittedBytes) {
-            QuicConnectionManager.refundGlobalOutboundBytes(reservedBytes - submittedBytes);
+            refundGlobalOutboundBytes(reservedBytes - submittedBytes);
         }
     }
 
@@ -1149,22 +1289,18 @@ public class QuicConnection implements QuicConnectionInterFace {
     private static final int WAIT_QUEUE_MAX_SIZE = 1024; // 窗口不足时的帧缓存队列上限
 
     /**
-     * 窗口不足时的处理逻辑（缓存合法帧/拒绝恶意帧）
+     * 窗口不足时的处理逻辑（缓存合法帧/拒绝恶意帧），返回待在锁外发送的控制帧
      */
-    private void handleWindowNotEnough(QuicFrame frame) {
+    private QuicFrame handleWindowNotEnough(QuicFrame frame) {
         int currentLocal = localRwnd.get();
         int frameSize = frame.getFrameTotalLength();
         log.warn("[窗口不足] dataId={}，需要{}B，剩余{}B", frame.getDataId(), frameSize, currentLocal);
 
         if (frameSize > INIT_WINDOW_SIZE) {
             int maliciousCount = maliciousFrameCount.incrementAndGet();
-            sendFrameWithoutResponse(buildCancelFrame(frame, currentLocal));
             log.warn("[窗口不足] 单帧超过接收窗口，拒绝 dataId={} frameSize={}B limit={}B maliciousCount={}",
                     frame.getDataId(), frameSize, INIT_WINDOW_SIZE, maliciousCount);
-            if (maliciousCount >= EXPIRED_DATA_THRESHOLD) {
-                release();
-            }
-            return;
+            return buildCancelFrame(frame, currentLocal);
         }
 
         // 队列未满 → 缓存合法帧，后续重试
@@ -1172,12 +1308,12 @@ public class QuicConnection implements QuicConnectionInterFace {
             windowWaitQueue.offerLast(frame);
             log.debug("[缓存窗口不足帧] dataId={}，队列当前大小={}", frame.getDataId(), windowWaitQueue.size());
             // 发送“窗口不足”的ACK帧，让发送方限流
-            sendFrameWithoutResponse(buildUpdateWindow(frame));
+            return buildUpdateWindow(frame);
         } else {
             // 队列已满（可能是攻击）→ 直接拒绝
             maliciousFrameCount.incrementAndGet();
-            sendFrameWithoutResponse(buildCancelFrame(frame, currentLocal));
             log.warn("[队列已满] 拒绝窗口不足帧 | dataId={}，队列上限={}", frame.getDataId(), WAIT_QUEUE_MAX_SIZE);
+            return buildCancelFrame(frame, currentLocal);
         }
     }
 

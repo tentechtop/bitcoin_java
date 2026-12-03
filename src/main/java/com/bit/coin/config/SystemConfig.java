@@ -87,9 +87,8 @@ public class SystemConfig {
         NETWORK_MAP.put("RegressionNetParams", ParamsConfig.RegressionNetParams);
     }
 
-    //节点信息
-    @Getter
-    public static Peer SelfPeer;
+    // 节点自身身份信息（实例级持有，避免跨上下文共享静态状态）
+    private volatile Peer selfPeer;
 
     @Autowired
     private DataBase dataBase;
@@ -121,48 +120,51 @@ public class SystemConfig {
 
         byte[] peerData = dataBase.get(TableEnum.PEER, PEER_KEY);
         if (peerData == null) {
-            SelfPeer = new Peer();
-            SelfPeer.setAddress("127.0.0.1");
-            SelfPeer.setPort(getQuicPort());
+            Peer peer = new Peer();
+            peer.setAddress("127.0.0.1");
+            peer.setPort(getQuicPort());
             var keys = Ed25519Signer.generateKeyPair();
             byte[] alicePrivateKey = Ed25519Signer.extractPrivateKeyCore(keys.getPrivate());
             byte[] alicePublicKey = Ed25519Signer.extractPublicKeyCore(keys.getPublic());
-            SelfPeer.setId(alicePublicKey);
-            SelfPeer.setPrivateKey(alicePrivateKey);
+            peer.setId(alicePublicKey);
+            peer.setPrivateKey(alicePrivateKey);
+            selfPeer = peer;
             //保存到本地数据库（persistIdentity seals the private key copy）
             persistIdentity();
         } else {
             //反序列化
-            SelfPeer = Peer.deserialize(peerData);
-            if (SelfPeer != null) {
-                SelfPeer.setPrivateKey(unsealIdentityKey(SelfPeer.getPrivateKey()));
-                SelfPeer.setPort(getQuicPort());
-                if (SelfPeer.getPrivateKey() == null || SelfPeer.getPrivateKey().length != 32
-                        || !java.util.Arrays.equals(SelfPeer.getId(),
-                                Ed25519Signer.derivePublicKeyFromPrivateKey(SelfPeer.getPrivateKey()))) {
+            Peer peer = Peer.deserialize(peerData);
+            if (peer != null) {
+                peer.setPrivateKey(unsealIdentityKey(peer.getPrivateKey()));
+                peer.setPort(getQuicPort());
+                if (peer.getPrivateKey() == null || peer.getPrivateKey().length != 32
+                        || !java.util.Arrays.equals(peer.getId(),
+                                Ed25519Signer.derivePublicKeyFromPrivateKey(peer.getPrivateKey()))) {
                     throw new IllegalStateException("Stored node identity is invalid");
                 }
+                selfPeer = peer;
                 persistIdentity();
             } else {
                 //报异常
                 throw new RuntimeException("节点信息反序列化失败");
             }
         }
-        log.info("本地节点地址: {}", SelfPeer.getMultiaddr());
+        log.info("本地节点地址: {}", selfPeer.getMultiaddr());
 
     }
 
     private void persistIdentity() {
-        byte[] privateKey = SelfPeer.getPrivateKey();
+        Peer peer = selfPeer;
+        byte[] privateKey = peer.getPrivateKey();
         byte[] sealed = sealIdentityKey(privateKey);
         byte[] encoded;
         try {
             // Keep the in-memory identity raw for signing; only the persisted
             // Peer record contains the sealed private-key field.
-            SelfPeer.setPrivateKey(sealed);
-            encoded = SelfPeer.serializeLocal();
+            peer.setPrivateKey(sealed);
+            encoded = peer.serializeLocal();
         } finally {
-            SelfPeer.setPrivateKey(privateKey);
+            peer.setPrivateKey(privateKey);
             java.util.Arrays.fill(sealed, (byte) 0);
         }
         if (encoded == null) {

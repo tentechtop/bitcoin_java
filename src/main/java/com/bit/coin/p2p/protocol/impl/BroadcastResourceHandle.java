@@ -2,6 +2,7 @@ package com.bit.coin.p2p.protocol.impl;
 
 import com.bit.coin.blockchain.BlockChainServiceImpl;
 import com.bit.coin.net.SmartSyncTrigger;
+import com.bit.coin.p2p.conn.QuicConnectionManager;
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolEnum;
@@ -15,7 +16,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.staticSendData;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -26,16 +26,19 @@ public class BroadcastResourceHandle implements ProtocolHandler.VoidProtocolHand
     private final RoutingTable routingTable;
     private final TxPool txPool;
     private final SmartSyncTrigger smartSyncTrigger;
+    private final QuicConnectionManager connectionManager;
 
     public BroadcastResourceHandle(
             BlockChainServiceImpl blockChainService,
             RoutingTable routingTable,
             TxPool txPool,
-            SmartSyncTrigger smartSyncTrigger) {
+            SmartSyncTrigger smartSyncTrigger,
+            QuicConnectionManager connectionManager) {
         this.blockChainService = blockChainService;
         this.routingTable = routingTable;
         this.txPool = txPool;
         this.smartSyncTrigger = smartSyncTrigger;
+        this.connectionManager = connectionManager;
     }
 
     @Override
@@ -59,7 +62,8 @@ public class BroadcastResourceHandle implements ProtocolHandler.VoidProtocolHand
         if (needResource && senderId != null) {
             log.debug("Request announced resource: type={}, hash={}", resource.getType(),
                     bytesToHex(resource.getHash()));
-            staticSendData(bytesToHex(senderId), ProtocolEnum.P2P_Get_Resource_Req, data, 5000);
+            connectionManager.sendSerializedRequest(bytesToHex(senderId), ProtocolEnum.P2P_Get_Resource_Req, data,
+                    5000);
         }
     }
 

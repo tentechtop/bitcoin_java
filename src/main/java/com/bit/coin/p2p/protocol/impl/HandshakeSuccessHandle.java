@@ -2,7 +2,6 @@ package com.bit.coin.p2p.protocol.impl;
 
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.p2p.peer.Peer;
-import com.bit.coin.p2p.protocol.NetworkHandshake;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolHandler;
 import com.bit.coin.p2p.protocol.SmartUpdateService;
@@ -12,7 +11,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.util.List;
 
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 

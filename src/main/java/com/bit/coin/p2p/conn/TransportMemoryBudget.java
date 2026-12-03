@@ -1,38 +1,55 @@
 package com.bit.coin.p2p.conn;
 
+import org.springframework.stereotype.Component;
+
 import java.util.concurrent.atomic.AtomicLong;
 
-/** 所有对等节点共享内存配额，避免各节点的配额叠加后使进程内存用量失去上限。 */
+/** 节点内所有对等连接共享的内存配额，避免单节点多连接配额叠加后失去上限。 */
+@Component
 public final class TransportMemoryBudget {
 
-    private static final long LIMIT = 96L * 1024 * 1024;
-    private static final AtomicLong RESERVED = new AtomicLong();
+    public static final long DEFAULT_LIMIT = 96L * 1024 * 1024;
+    private final long limit;
+    private final AtomicLong reserved = new AtomicLong();
 
-    private TransportMemoryBudget() {}
+    public TransportMemoryBudget() {
+        this(DEFAULT_LIMIT);
+    }
+
+    public TransportMemoryBudget(long limit) {
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        this.limit = limit;
+    }
 
     /** 原子预留跨连接共享的字节额度；成功后由调用方负责归还。 */
-    public static boolean reserve(int bytes) {
+    public boolean reserve(int bytes) {
         if (bytes <= 0) {
             return false;
         }
         for (;;) {
-            long current = RESERVED.get();
-            if (current + bytes > LIMIT) {
+            long current = reserved.get();
+            if (current + bytes > limit) {
                 return false;
             }
-            if (RESERVED.compareAndSet(current, current + bytes)) {
+            if (reserved.compareAndSet(current, current + bytes)) {
                 return true;
             }
         }
     }
 
-    public static void release(int bytes) {
+    public void release(int bytes) {
         if (bytes > 0) {
-            RESERVED.addAndGet(-bytes);
+            reserved.addAndGet(-bytes);
         }
     }
 
-    public static long reservedBytes() {
-        return RESERVED.get();
+    public long reservedBytes() {
+        return reserved.get();
+    }
+
+    public long limitBytes() {
+        return limit;
     }
 }

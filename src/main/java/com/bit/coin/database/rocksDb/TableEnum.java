@@ -18,9 +18,7 @@ public enum TableEnum {
     TBLOCK_BODY((short) 12, "TBLOCK_BODY"),
     HASH_TO_HEIGHT((short) 13, "HASH_TO_HEIGHT"),
     HASH_TO_CHAIN_WORK((short) 14, "HASH_TO_CHAIN_WORK"),
-    CHECKPOINT((short) 15, "CHECKPOINT"),
-    TEST1((short) 100, "height_to_hash"),
-    TEST2((short) 110, "height_to_hash");
+    CHECKPOINT((short) 15, "CHECKPOINT");
 
     /** 默认缓存策略：缓存是加速层，数据库仍然是唯一事实来源。 */
     private static final long DEFAULT_CACHE_TTL_MILLIS = 5 * 60 * 1_000L;

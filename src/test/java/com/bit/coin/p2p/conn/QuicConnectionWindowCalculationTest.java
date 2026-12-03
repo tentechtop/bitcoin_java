@@ -1,6 +1,5 @@
 package com.bit.coin.p2p.conn;
 
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
@@ -14,32 +13,29 @@ class QuicConnectionWindowCalculationTest {
 
     private static final InetSocketAddress REMOTE = new InetSocketAddress("127.0.0.1", 8334);
 
-    @AfterEach
-    void restoreGlobalOutboundBytes() {
-        QuicConnectionManager.refundGlobalOutboundBytes((int) P2PGlobalTrafficController.DEFAULT_BURST_BYTES);
-    }
-
     @Test
     void doesNotReserveWhenConnectionWindowCannotFitNextFrame() throws Exception {
-        QuicConnection connection = newConnectionWithPendingFrame(1_000);
+        QuicConnectionManager manager = new QuicConnectionManager();
+        QuicConnection connection = newConnectionWithPendingFrame(manager, 1_000);
         connection.getRemoteRwnd().set(999);
 
         int reservedBytes = calculateAvailableSendBytes(connection);
 
         assertEquals(0, reservedBytes);
-        assertTrue(QuicConnectionManager.getGlobalOutboundAvailableBytes() >= 0);
+        assertTrue(manager.getGlobalOutboundAvailableBytes() >= 0);
     }
 
     @Test
     void refundsGlobalReservationWhenGrantCannotFitNextFrame() throws Exception {
-        drainGlobalOutboundBytes();
-        QuicConnectionManager.refundGlobalOutboundBytes(100);
-        long beforeAvailableBytes = QuicConnectionManager.getGlobalOutboundAvailableBytes();
-        QuicConnection connection = newConnectionWithPendingFrame(100_000);
+        QuicConnectionManager manager = new QuicConnectionManager();
+        drainGlobalOutboundBytes(manager);
+        manager.refundGlobalOutboundBytes(100);
+        long beforeAvailableBytes = manager.getGlobalOutboundAvailableBytes();
+        QuicConnection connection = newConnectionWithPendingFrame(manager, 100_000);
         connection.getCongestionWindow().onAckedBytes(200_000);
 
         int reservedBytes = calculateAvailableSendBytes(connection);
-        long afterAvailableBytes = QuicConnectionManager.getGlobalOutboundAvailableBytes();
+        long afterAvailableBytes = manager.getGlobalOutboundAvailableBytes();
 
         assertEquals(0, reservedBytes);
         assertTrue(afterAvailableBytes >= beforeAvailableBytes);
@@ -56,8 +52,8 @@ class QuicConnectionWindowCalculationTest {
         assertEquals(QuicConnection.INIT_WINDOW_SIZE, connection.getRemoteRwnd().get());
     }
 
-    private QuicConnection newConnectionWithPendingFrame(int frameBytes) {
-        QuicConnection connection = new QuicConnection();
+    private QuicConnection newConnectionWithPendingFrame(QuicConnectionManager manager, int frameBytes) {
+        QuicConnection connection = new QuicConnection(manager);
         connection.setConnectionId(1L);
         connection.setPeerId("peer-a");
         connection.setRemoteAddress(REMOTE);
@@ -99,10 +95,10 @@ class QuicConnectionWindowCalculationTest {
         method.invoke(connection, advertisedWindowBytes);
     }
 
-    private void drainGlobalOutboundBytes() {
+    private void drainGlobalOutboundBytes(QuicConnectionManager manager) {
         int drainedBytes;
         do {
-            drainedBytes = QuicConnectionManager.reserveGlobalOutboundBytes(Integer.MAX_VALUE);
+            drainedBytes = manager.reserveGlobalOutboundBytes(Integer.MAX_VALUE);
         } while (drainedBytes > 0);
     }
 }

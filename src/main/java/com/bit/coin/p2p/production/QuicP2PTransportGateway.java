@@ -6,14 +6,21 @@ import com.bit.coin.p2p.conn.QuicConnectionStats;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 @Component
 public class QuicP2PTransportGateway implements P2PTransportGateway {
 
+    private final QuicConnectionManager connectionManager;
+
+    public QuicP2PTransportGateway(QuicConnectionManager connectionManager) {
+        this.connectionManager = Objects.requireNonNull(connectionManager, "connectionManager");
+    }
+
     @Override
     public Optional<P2PTransportConnection> connect(P2PAddress address) {
-        QuicConnection connection = QuicConnectionManager.connectRemoteByAddr(address.rawAddress());
+        QuicConnection connection = connectionManager.connectRemoteByAddr(address.rawAddress());
         if (connection == null || connection.isExpired()) {
             return Optional.empty();
         }
@@ -26,12 +33,12 @@ public class QuicP2PTransportGateway implements P2PTransportGateway {
 
     @Override
     public boolean disconnect(String peerIdHex) {
-        return QuicConnectionManager.disConnectRemoteByPeerId(P2PAddressValidator.normalizePeerId(peerIdHex));
+        return connectionManager.disConnectRemoteByPeerId(P2PAddressValidator.normalizePeerId(peerIdHex));
     }
 
     @Override
     public List<QuicConnectionStats> connectionStats() {
-        return QuicConnectionManager.getConnectionStats();
+        return connectionManager.getConnectionStats();
     }
 
     private String normalizePeer(String peerId) {

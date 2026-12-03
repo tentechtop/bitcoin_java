@@ -64,35 +64,60 @@ public class RocksDb implements DataBase, AutoCloseable {
     private final AtomicLong committedBatches = new AtomicLong();
     private final AtomicLong failedBatches = new AtomicLong();
     private final AtomicLong commitNanos = new AtomicLong();
-    /** Prevents an older read from overwriting a cache entry after a concurrent write. */
-    private final ReentrantReadWriteLock cacheConsistencyLock = new ReentrantReadWriteLock(true);
+    /** Per-table read/write locks prevent an older read from overwriting a cache entry after a concurrent write
+     *  without serializing unrelated column families. Multi-table operations acquire write locks in TableEnum ordinal order. */
+    private final EnumMap<TableEnum, ReentrantReadWriteLock> tableLocks = createTableLocks();
 
-    private void initializeCaches() {
+    private static EnumMap<TableEnum, ReentrantReadWriteLock> createTableLocks() {
+        EnumMap<TableEnum, ReentrantReadWriteLock> locks = new EnumMap<>(TableEnum.class);
         for (TableEnum table : TableEnum.values()) {
-            TableEnum canonical = canonicalTable(table);
-            tableCaches.computeIfAbsent(canonical, ignored -> buildCache(canonical.getCacheTL(),
-                    Math.toIntExact(canonical.getCacheSize())));
+            locks.put(table, new ReentrantReadWriteLock(true));
+        }
+        return locks;
+    }
+
+    ReentrantReadWriteLock lockFor(TableEnum table) {
+        if (table == null) {
+            throw new IllegalArgumentException("table must not be null");
+        }
+        return tableLocks.get(table);
+    }
+
+    private List<ReentrantReadWriteLock.WriteLock> lockAllWrite(EnumSet<TableEnum> tables) {
+        List<ReentrantReadWriteLock.WriteLock> acquired = new ArrayList<>(tables.size());
+        try {
+            // EnumSet iterates strictly in TableEnum declaration (ordinal) order, guaranteeing deadlock freedom.
+            for (TableEnum table : tables) {
+                ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
+                writeLock.lock();
+                acquired.add(writeLock);
+            }
+            return acquired;
+        } catch (RuntimeException | Error failure) {
+            unlockAllWrite(acquired);
+            throw failure;
         }
     }
 
-    /** Several legacy enum names point at one column family and must share one cache. */
-    private static TableEnum canonicalTable(TableEnum table) {
-        String columnFamily = table.getColumnFamilyName();
-        for (TableEnum candidate : TableEnum.values()) {
-            if (candidate.getColumnFamilyName().equals(columnFamily)) {
-                return candidate;
-            }
+    private static void unlockAllWrite(List<ReentrantReadWriteLock.WriteLock> locks) {
+        for (int i = locks.size() - 1; i >= 0; i--) {
+            locks.get(i).unlock();
         }
-        return table;
+    }
+
+    private void initializeCaches() {
+        for (TableEnum table : TableEnum.values()) {
+            tableCaches.computeIfAbsent(table, ignored -> buildCache(table.getCacheTL(),
+                    Math.toIntExact(table.getCacheSize())));
+        }
     }
 
     private Cache<String, byte[]> cacheFor(TableEnum table) {
         if (table == null) {
             throw new IllegalArgumentException("table must not be null");
         }
-        TableEnum canonical = canonicalTable(table);
-        return tableCaches.computeIfAbsent(canonical, ignored -> buildCache(canonical.getCacheTL(),
-                Math.toIntExact(canonical.getCacheSize())));
+        return tableCaches.computeIfAbsent(table, ignored -> buildCache(table.getCacheTL(),
+                Math.toIntExact(table.getCacheSize())));
     }
 
     private static Cache<String, byte[]> buildCache(long ttlMillis, int maxSize) {
@@ -305,8 +330,9 @@ public class RocksDb implements DataBase, AutoCloseable {
 
     @Override
     public void insert(TableEnum table, byte[] key, byte[] value) {
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         try {
             ColumnFamilyHandle cfHandle = getColumnFamilyHandle(table);
             if (cfHandle == null) {
@@ -326,15 +352,16 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.error("插入数据失败, table={}", table, e);
             throw new IllegalStateException("插入数据失败", e);
         } finally {
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }
 
     @Override
     public void delete(TableEnum table, byte[] key) {
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         try {
             ColumnFamilyHandle cfHandle = getColumnFamilyHandle(table);
             if (cfHandle == null) {
@@ -349,7 +376,7 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.error("删除数据失败, table={}", table, e);
             throw new IllegalStateException("删除数据失败", e);
         } finally {
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }
@@ -362,8 +389,9 @@ public class RocksDb implements DataBase, AutoCloseable {
 
     @Override
     public byte[] get(TableEnum table, byte[] key) {
+        ReentrantReadWriteLock.ReadLock readLock = lockFor(table).readLock();
         beginOperation();
-        cacheConsistencyLock.readLock().lock();
+        readLock.lock();
         try {
             ColumnFamilyHandle cfHandle = getColumnFamilyHandle(table);
             if (cfHandle == null) {
@@ -386,7 +414,7 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.error("获取数据失败, table={}", table, e);
             throw new IllegalStateException("获取数据失败", e);
         } finally {
-            cacheConsistencyLock.readLock().unlock();
+            readLock.unlock();
             endOperation();
         }
     }
@@ -433,8 +461,9 @@ public class RocksDb implements DataBase, AutoCloseable {
             throw new IllegalArgumentException("键值数组长度不匹配");
         }
 
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         WriteBatch writeBatch = new WriteBatch();
         WriteOptions writeOptions = new WriteOptions().setSync(syncWrites).setDisableWAL(false);
         try {
@@ -462,15 +491,16 @@ public class RocksDb implements DataBase, AutoCloseable {
         } finally {
             writeBatch.close();
             writeOptions.close();
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }
 
     @Override
     public void batchDelete(TableEnum table, byte[][] keys) {
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         WriteBatch writeBatch = new WriteBatch();
         WriteOptions writeOptions = new WriteOptions().setSync(syncWrites).setDisableWAL(false);
         try {
@@ -494,7 +524,7 @@ public class RocksDb implements DataBase, AutoCloseable {
         } finally {
             writeBatch.close();
             writeOptions.close();
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }
@@ -507,8 +537,9 @@ public class RocksDb implements DataBase, AutoCloseable {
 
     @Override
     public byte[][] batchGet(TableEnum table, byte[][] keys) {
+        ReentrantReadWriteLock.ReadLock readLock = lockFor(table).readLock();
         beginOperation();
-        cacheConsistencyLock.readLock().lock();
+        readLock.lock();
         try {
             ColumnFamilyHandle cfHandle = getColumnFamilyHandle(table);
             if (cfHandle == null) {
@@ -556,7 +587,7 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.error("批量获取失败, table={}", table, e);
             throw new IllegalStateException("批量获取失败", e);
         } finally {
-            cacheConsistencyLock.readLock().unlock();
+            readLock.unlock();
             endOperation();
         }
     }
@@ -1095,9 +1126,16 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.warn("事务操作列表为空，无需执行");
             return true;
         }
+        EnumSet<TableEnum> involvedTables = EnumSet.noneOf(TableEnum.class);
+        for (DbOperation op : operations) {
+            if (op == null || op.table == null) {
+                throw new IllegalArgumentException("事务中存在不存在的表: null");
+            }
+            involvedTables.add(op.table);
+        }
 
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        List<ReentrantReadWriteLock.WriteLock> acquiredLocks = lockAllWrite(involvedTables);
         long started = System.nanoTime();
         WriteBatch writeBatch = null;
         WriteOptions writeOptions = null;
@@ -1147,7 +1185,7 @@ public class RocksDb implements DataBase, AutoCloseable {
             if (writeOptions != null) {
                 writeOptions.close();
             }
-            cacheConsistencyLock.writeLock().unlock();
+            unlockAllWrite(acquiredLocks);
             endOperation();
         }
     }
@@ -1208,49 +1246,56 @@ public class RocksDb implements DataBase, AutoCloseable {
 
     @Override
     public void clearCache(TableEnum table) {
-        cacheConsistencyLock.writeLock().lock();
-        try {
-            if (table == null) {
+        if (table == null) {
+            List<ReentrantReadWriteLock.WriteLock> acquired = lockAllWrite(EnumSet.allOf(TableEnum.class));
+            try {
                 tableCaches.values().forEach(Cache::invalidateAll);
-                return;
+            } finally {
+                unlockAllWrite(acquired);
             }
-            Cache<String, byte[]> cache = tableCaches.get(canonicalTable(table));
+            return;
+        }
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
+        writeLock.lock();
+        try {
+            Cache<String, byte[]> cache = tableCaches.get(table);
             if (cache != null) {
                 cache.invalidateAll();
             }
         } finally {
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
         }
     }
 
     @Override
     public void setCachePolicy(TableEnum table, long ttl, int maxSize) {
-        cacheConsistencyLock.writeLock().lock();
+        if (table == null) {
+            throw new IllegalArgumentException("table must not be null");
+        }
+        if (ttl < 0 || maxSize <= 0) {
+            throw new IllegalArgumentException("ttl must be >= 0 and maxSize must be positive");
+        }
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
+        writeLock.lock();
         try {
-            if (table == null) {
-                throw new IllegalArgumentException("table must not be null");
-            }
-            if (ttl < 0 || maxSize <= 0) {
-                throw new IllegalArgumentException("ttl must be >= 0 and maxSize must be positive");
-            }
-            TableEnum canonical = canonicalTable(table);
             Cache<String, byte[]> replacement = buildCache(ttl, maxSize);
             // Rebuild empty: preserving entries here can race with a concurrent write
             // and reintroduce an older value after the new policy is installed.
-            tableCaches.put(canonical, replacement);
+            tableCaches.put(table, replacement);
         } finally {
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
         }
     }
 
     @Override
     public void refreshCache(TableEnum table, byte[] key) {
+        if (table == null) {
+            throw new IllegalArgumentException("table must not be null");
+        }
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         try {
-            if (table == null) {
-                throw new IllegalArgumentException("table must not be null");
-            }
             if (key != null) {
                 Cache<String, byte[]> cache = cacheFor(table);
                 // Remove the old entry first so this operation always reads RocksDB,
@@ -1275,7 +1320,7 @@ public class RocksDb implements DataBase, AutoCloseable {
                 return true;
             });
         } finally {
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }
@@ -1532,8 +1577,9 @@ public class RocksDb implements DataBase, AutoCloseable {
             log.warn("批量删除范围失败：参数不能为空");
             return;
         }
+        ReentrantReadWriteLock.WriteLock writeLock = lockFor(table).writeLock();
         beginOperation();
-        cacheConsistencyLock.writeLock().lock();
+        writeLock.lock();
         WriteBatch writeBatch = new WriteBatch();
         WriteOptions writeOptions = new WriteOptions().setSync(syncWrites).setDisableWAL(false);
         try {
@@ -1555,7 +1601,7 @@ public class RocksDb implements DataBase, AutoCloseable {
         } finally {
             writeBatch.close();
             writeOptions.close();
-            cacheConsistencyLock.writeLock().unlock();
+            writeLock.unlock();
             endOperation();
         }
     }

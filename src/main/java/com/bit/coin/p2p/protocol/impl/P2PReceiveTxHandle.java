@@ -1,6 +1,7 @@
 package com.bit.coin.p2p.protocol.impl;
 
 import com.bit.coin.blockchain.BlockChainServiceImpl;
+import com.bit.coin.p2p.conn.QuicTransportState;
 import com.bit.coin.p2p.protocol.P2PMessage;
 import com.bit.coin.p2p.protocol.ProtocolHandler;
 import com.bit.coin.structure.block.Block;
@@ -12,7 +13,6 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 
-import static com.bit.coin.p2p.conn.QuicConstants.EXIST_RESOURCE_CACHE;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -25,6 +25,9 @@ public class P2PReceiveTxHandle implements ProtocolHandler.VoidProtocolHandler {
     @Autowired
     private BlockChainServiceImpl blockChainService;
 
+    @Autowired
+    private QuicTransportState transportState;
+
     @Override
     public void handleVoid(P2PMessage requestParams) throws IOException {
         byte[] data = requestParams.getData();
@@ -34,13 +37,14 @@ public class P2PReceiveTxHandle implements ProtocolHandler.VoidProtocolHandler {
             String txId = bytesToHex(deserialize.getTxId());
             log.debug("收到交易信息 txId={}", txId);
             //是否已经存在
-            Integer ifPresent = EXIST_RESOURCE_CACHE.getIfPresent(txId);
+            Integer ifPresent = transportState.getExistResourceCache().getIfPresent(txId);
             if (ifPresent == null) {
                 Transaction txByHash = blockChainService.getTxByHash(deserialize.getTxId());
                 if (txByHash == null) {
                     txPool.addDecodedTx(deserialize);
                 }
-                EXIST_RESOURCE_CACHE.put(txId, com.bit.coin.p2p.protocol.dto.BroadcastResource.TYPE_TRANSACTION);
+                transportState.getExistResourceCache().put(txId,
+                        com.bit.coin.p2p.protocol.dto.BroadcastResource.TYPE_TRANSACTION);
             }
         }
     }

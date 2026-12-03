@@ -1,11 +1,13 @@
 # Bitcoin Java
 
-> 基于 Java 21 + Spring Boot 4 从零构建的比特币（Bitcoin-like）区块链全节点实现。采用自研 QUIC 协议（基于 UDP）作为 P2P 通信传输层，完整覆盖 P2P 网络、共识机制、交易处理、UTXO 模型、脚本引擎、挖矿、持久化等核心模块。
+> 基于 Java 21 + Spring Boot 4 从零构建的独立类比特币（Bitcoin-like）区块链全节点实现（当前共识修订 3）。采用自研加密 UDP 传输协议（类名与多地址沿用 `Quic*` / `/quic/`，非标准 RFC 9000 QUIC/TLS）作为 P2P 传输层，覆盖 P2P 网络与单跳中继、共识机制、交易与脚本验证、UTXO 模型、挖矿、RocksDB 原子持久化、安全鉴权及可观测性。
 
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://openjdk.org/projects/jdk/21/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.1-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.0.8-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![Maven](https://img.shields.io/badge/Maven-3.8.6+-blue.svg)](https://maven.apache.org/)
 [![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](LICENSE)
+
+> **兼容边界**：本项目使用自定义 Ed25519 身份与地址、自定义交易序列化格式以及自定义 UDP 加密传输协议，**不兼容 Bitcoin 主网、bitcoinj 钱包或标准 QUIC/TLS 客户端**。详细协议与运维边界见 [docs/PROTOCOL_V2.md](docs/PROTOCOL_V2.md)、[docs/OPERATIONS.md](docs/OPERATIONS.md)、[docs/RELAY.md](docs/RELAY.md) 与 [docs/PRODUCTION_READINESS.md](docs/PRODUCTION_READINESS.md)。
 
 ---
 
@@ -57,16 +59,18 @@
 - ✅ 节点黑名单、流量控制、错误追踪、AIMD 拥塞控制
 
 ### 挖矿
-- ✅ CPU 挖矿（Java 原生 SHA-256）
-- ✅ GPU 挖矿（CUDA 内核 + JCuda / OpenCL + JOCL）
+- ✅ CPU 挖矿（Java 原生 SHA-256，默认路径）
+- ✅ GPU 挖矿（CUDA 内核 + JCuda 12.6.0）
 
 ### 存储
-- ✅ RocksDB 嵌入式 KV 持久化（15 个列族表）
-- ✅ Caffeine 高性能二级缓存（UTXO 缓存、Future 缓存）
+- ✅ RocksDB 嵌入式 KV 持久化（16 个业务列族表，含 `block_undo`，默认同步 WAL 原子提交）
+- ✅ Caffeine 高性能二级缓存（读写锁一致性保护 + 单值 256 KiB 上限）
+- ✅ 离线运维工具 `DatabaseTool`（`checkpoint` / `restore` / `reindex`）
 
-### Web 服务
-- ✅ REST API（链信息、交易、节点管理、P2P 管理等 9 组接口）
+### Web 服务与安全
+- ✅ REST API（Bearer Token `READ`/`ADMIN` 分级鉴权、限流与请求体大小限制）
 - ✅ 可视化监控面板（首页仪表盘、区块链可视化、P2P 网络监控、同步状态监控、交易池监控）
+- ✅ Actuator 健康探针（liveness/readiness）+ Micrometer Prometheus 指标
 
 ---
 
@@ -74,18 +78,19 @@
 
 | 层级 | 技术 | 版本 | 说明 |
 |------|------|------|------|
-| **语言** | Java | 21 | 最低 JDK 要求 |
-| **框架** | Spring Boot | 4.0.1 | Web + 依赖注入 |
-| **网络** | Netty | 4.1.66 | UDP NIO 传输（自研 QUIC 协议底层） |
-| **序列化** | Protobuf | 4.31.1 | P2P 消息序列化 |
-| **持久化** | RocksDB | 7.10.2 | 嵌入式 KV 存储引擎 |
-| **缓存** | Caffeine | 3.1.8 | 高性能内存缓存 |
-| **JSON** | Jackson | 2.15.2 | REST API 序列化 |
-| **比特币库** | bitcoinj-core | 0.16.3 | Base58 / 网络参数 |
-| **GPU 加速** | JCuda / JOCL | 12.6.0 / 2.0.0 | CUDA / OpenCL 挖矿 |
-| **加密** | Ed25519 + ECC + AES-GCM | — | 节点身份 + 通信加密 |
+| **语言** | Java | 21 | JDK 21 强制门禁 |
+| **框架** | Spring Boot | 4.0.8 | Web + Security + Actuator + 依赖注入 |
+| **网络** | Netty | Spring Boot 托管 | UDP NIO 传输（自研加密 UDP 协议底层） |
+| **序列化** | Protobuf | 4.33.4 | P2P 消息序列化 |
+| **持久化** | RocksDB JNI | 10.10.1.1 | 嵌入式 KV 存储引擎（16 列族表） |
+| **缓存与集合** | Caffeine / Guava | 托管 / 33.7.1-jre | 高性能内存缓存与限流 |
+| **JSON** | Jackson | Spring Boot 托管 | REST API 序列化 |
+| **密码学** | BouncyCastle | 1.85.2 | Ed25519 / X25519 / AES-GCM / RIPEMD160 |
+| **比特币工具库** | bitcoinj-core | 0.17.1 | Base58 等辅助工具（非主链引擎） |
+| **GPU 加速** | JCuda | 12.6.0 | NVIDIA CUDA 挖矿加速 |
+| **监控** | Micrometer Prometheus | Spring Boot 托管 | `/actuator/prometheus` 指标暴露 |
 | **ID 生成** | java-uuid-generator | 5.1.0 | UUID v7 生成器 |
-| **构建工具** | Maven | 3.8.6+ | 项目构建与依赖管理 |
+| **构建工具** | Maven | 3.8.6+ | 项目构建、SBOM 与验证门禁 |
 
 ---
 
@@ -115,7 +120,7 @@
 │  └───────────────────────────────────────────────────────────┘  │
 ├─────────────────────────────────────────────────────────────────┤
 │                        Storage Layer                            │
-│  RocksDB (15 ColumnFamilies) + Caffeine L2 Cache                │
+│  RocksDB (16 ColumnFamilies) + Caffeine L2 Cache                │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -128,7 +133,6 @@
 - **JDK 21** 或更高版本
 - **Maven 3.8.6** 或更高版本
 - （可选）NVIDIA GPU + CUDA Toolkit 12.x（GPU 挖矿需要）
-- （可选）OpenCL 运行时（GPU 挖矿需要）
 
 ### 克隆项目
 
@@ -171,51 +175,51 @@ java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar
 src/
 ├── main/java/com/bit/coin/
 │   ├── BitcoinJavaApplication.java     # Spring Boot 入口
-│   ├── aop/                            # AOP RPC 服务自动注册
 │   ├── api/                            # REST API 控制器（9 组接口）
 │   ├── blockchain/                     # 区块链核心逻辑（验证/重组/UTXO 管理）
 │   ├── cache/                          # Caffeine 二级缓存
 │   ├── config/                         # 系统配置（网络参数/CORS）
-│   ├── database/                       # RocksDB 持久化层（15 列族表）
-│   ├── estimate/                       # 手续费估算
+│   ├── database/                       # RocksDB 持久化层（16 列族表）
+│   ├── estimate/                       # 手续费估算（实例托管 Bean）
 │   ├── exception/                      # 统一异常处理
 │   ├── mining/                         # CPU/GPU 挖矿服务
 │   ├── net/                            # P2P 区块同步引擎
+│   ├── observability/                  # 健康检查与 Prometheus 指标
+│   ├── ops/                            # 离线维护工具（DatabaseTool）与健康探针（NodeProbe）
 │   ├── p2p/
-│   │   ├── conn/                       # 自研 QUIC 协议实现（20+ 文件）
+│   │   ├── conn/                       # 自研加密 UDP 传输与单跳中继实现（实例托管）
 │   │   ├── kad/                        # Kademlia DHT 路由表
 │   │   ├── netty/                      # Netty UDP 服务启动
 │   │   ├── peer/                       # 节点实体
 │   │   ├── production/                 # 生产级 P2P 服务（黑名单/流量控制/错误追踪）
-│   │   ├── protocol/                   # P2P 协议层（20 种消息 + 13 个处理器）
-│   │   └── rpc/                        # RPC 服务注册中心
+│   │   └── protocol/                   # P2P 协议层（消息注册与处理器）
 │   ├── proto/                          # Protobuf 消息定义
 │   ├── structure/
 │   │   ├── block/                      # 区块/区块头/区块体
-│   │   ├── script/                     # 比特币脚本引擎（P2PKH/P2SH/P2WPKH/P2WSH）
-│   │   └── tx/                         # 交易/UTXO/交易状态解析
+│   │   ├── script/                     # 脚本引擎与受限执行器
+│   │   └── tx/                         # 交易/UTXO/交易校验与状态解析
 │   ├── txpool/                         # 交易内存池（含 RBF）
 │   ├── utils/                          # 工具类（Ed25519/HD钱包/AES-GCM/SHA/ID生成）
-│   └── web/                            # Web MVC 配置
+│   └── web/                            # Web MVC 与 Bearer Token 安全配置
 ├── main/resources/
-│   ├── application.yml                 # 主配置
-│   ├── application-{dev,prod,txy,test2,local}.yml  # 多环境配置
+│   ├── application.yml                 # 主配置（默认 local profile）
+│   ├── application-{dev,prod,testnet,txy,test2,local}.yml  # 多环境配置
 │   ├── logback-spring.xml              # 日志配置
 │   ├── cuda/
 │   │   ├── miningKernel.cu             # CUDA 挖矿内核源码
 │   │   └── miningKernel.ptx            # CUDA PTX 中间代码
 │   └── static/                         # Web 监控面板（4 个 HTML + 首页）
 └── test/java/com/bit/coin/
-    ├── BitCoinVM.java                  # 完整 EVM 实现（108KB，教学用途）
-    ├── SimpleEVM.java                  # 简化 EVM + ERC20 示例
     ├── BlockCreationTest.java          # 区块创建测试
     ├── *ScriptExample.java             # 比特币脚本示例（4 个）
+    ├── blockchain/                     # 共识、持久化、多节点与中继集成测试（*IT）
     ├── broadcast/                      # P2P 消息广播测试
-    ├── p2p/conn/                       # QUIC 连接测试（7 个）
+    ├── p2p/conn/                       # UDP 传输、握手安全、中继与内存预算测试
     ├── p2p/kad/                        # Kademlia 路由表测试
     ├── p2p/production/                 # P2P 生产服务测试
-    ├── p2p/protocol/                   # 协议消息测试
-    └── txpool/                         # RBF 交易替换测试
+    ├── p2p/protocol/                   # 协议消息与握手安全测试
+    ├── txpool/                         # 交易池容量、估费与 RBF 测试
+    └── web/                            # API 安全与鉴权测试
 ```
 
 ---
@@ -224,23 +228,22 @@ src/
 
 ### 环境切换
 
-在 `application.yml` 中修改 `spring.profiles.active` 切换运行环境：
+`application.yml` 默认激活 `local` 环境，可通过环境变量或命令行参数切换：
 
-```yaml
-spring:
-  profiles:
-    active: prod   # 可选: dev / prod / txy / test2 / local
+```bash
+SPRING_PROFILES_ACTIVE=prod java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar
 ```
 
 ### 各环境说明
 
-| Profile | 网络 | 端口 | 说明 |
-|---------|------|------|------|
-| `dev` | MainNet | 18444 | 开发环境，GPU 挖矿开启 |
-| `prod` | MainNet | — | 生产环境 |
-| `txy` | MainNet | 18666 | 腾讯云部署环境 |
-| `test2` | TestNet | — | 测试网环境 |
-| `local` | — | — | 本地单节点调试 |
+| Profile | 网络 | P2P 端口 | 说明 |
+|---------|------|----------|------|
+| `local`（默认） | RegressionNet | 18444 | 本地单节点调试（HTTP 绑定 `127.0.0.1:18333`） |
+| `prod` | MainNet | 8333 | 生产配置（强制身份私钥加密与 Bearer 鉴权） |
+| `testnet` | TestNet3 | 18333 | 测试网环境 |
+| `dev` | MainNet | 18444 | 开发环境（`dev & !prod` 下启用 `/mock/*`） |
+| `txy` | MainNet | 18666 | 腾讯云部署配置 |
+| `test2` | TestNet3 | — | 扩展测试配置 |
 
 ### 协议版本配置
 
@@ -397,8 +400,7 @@ Transaction
 
 | 技术 | 绑定库 | 说明 |
 |------|--------|------|
-| CUDA | JCuda 12.6.0 | NVIDIA GPU 加速，自定义 CUDA kernel |
-| OpenCL | JOCL 2.0.0 | 跨平台 GPU 加速 |
+| CUDA | JCuda 12.6.0 | NVIDIA GPU 加速，自定义 CUDA kernel（`mining-type: 2`） |
 
 CUDA 内核源码位于 `src/main/resources/cuda/miningKernel.cu`，采用暴力搜索 nonce 的策略，在 GPU 端并行计算 SHA-256。
 
@@ -410,16 +412,19 @@ CUDA 内核源码位于 `src/main/resources/cuda/miningKernel.cu`，采用暴力
 
 | 控制器 | 路径前缀 | 说明 |
 |--------|----------|------|
-| `ChainApi` | `/chain/*` | 区块/链信息查询 |
-| `TxApi` | `/tx/*` | 交易创建/查询/广播 |
-| `PeerApi` | `/peer/*` | 节点信息查询 |
-| `P2PAdminApi` | `/p2p/*` | P2P 网络管理 |
-| `ExplorerApi` | `/explorer/*` | 区块链浏览器接口 |
-| `ConnectApi` | `/connect/*` | 连接管理 |
-| `TxPoolApi` | `/txpool/*` | 交易池状态查询 |
+| `NodeInfoApi` | `/node/info` | 节点身份、网络参数与主链高度/链尖 |
+| `ChainApi` | `/chain/*` | 区块/链信息、挖矿（`/chain/mineOneBlock`、`/chain/mineOneBlockByCount`）与同步控制 |
+| `ChainResultApi` | `/bitcoin/chain/*` | 包装 `Result` 的链上查询与转账接口 |
+| `SignedTransactionApi` | `/tx/broadcast` | 已签名原始交易广播（推荐） |
+| `TxApi` | `/tx/*` | 交易构建与查询接口 |
+| `TxPoolApi` | `/txpool/*` | 交易池状态查询与 RBF 替换 |
 | `FeeEstimateApi` | `/txpool/fee-estimate`、`/txpool/fee-estimates` | 手续费估算 |
-| `ChainResultApi` | `/result/*` | 链计算结果 |
-| `MockApi` | `/mock/*` | 测试模拟接口 |
+| `PeerApi` | `/peer/*` | 路由表与节点信息查询 |
+| `P2PAdminApi` | `/p2p/*` | P2P 连接、黑名单与流控管理 |
+| `P2PRelayApi` | `/p2p/relay/status`、`/p2p/probe` | 中继会话状态与端到端摘要探测 |
+| `ExplorerApi` | `/explorer/*` | 区块链浏览器接口 |
+| `ConnectApi` | `/connect/*` | 底层连接调试接口 |
+| `MockApi` | `/mock/*` | 测试模拟接口（仅 `dev & !prod` 启用） |
 
 ### 手续费估算
 
@@ -454,15 +459,10 @@ curl -H "Authorization: Bearer <READ_TOKEN>" "http://localhost:18333/txpool/fee-
 }
 ```
 
-`timestampMillis` 实际返回快照时间。估算读取完整内存池，包含正在挖矿但尚未确认的交易，
-按独立交易费率从高到低累计字节，使用与当前打包逻辑相同的 1 MiB 交易容量，给新交易预留空间。
-存在积压时返回严格超过截断费率的整数 sat/byte（`source=mempool`）；可容纳全部交易时返回最低中继费率 1 sat/byte
-（`source=minimum-relay`）。总费用 `fee = feeRate × txSize`，单位为 sat；非法参数或超出货币范围的报价返回 HTTP 400。
+`timestampMillis` 实际返回快照时间。估算读取完整内存池（包含正在挖矿但尚未确认的交易），按独立交易费率从高到低累计字节，使用与当前打包逻辑相同的 1 MiB 交易容量给新交易预留空间，并与历史确认样本中位数取较高者：存在积压且高于历史中位数时返回 `source=mempool`，历史样本生效时返回 `source=historical`，空池或样本不足时回退 `source=minimum-relay`（1 sat/byte）。总费用 `fee = feeRate × txSize`（单位 sat）；非法参数或超出货币范围的报价返回 HTTP 400。
 
-这是本节点当前积压的启发式估算，尚未使用历史确认统计，也不预测新交易流入、区块装箱碎片或 CPFP 祖先包排序，
-目标区块数不代表确认保证。生产广播仍由客户端构建并签名交易，然后提交 `/tx/broadcast`。
-Java 调用方可使用 `TxPool.estimateFee(targetBlocks, txSize)`；原 `estimateTxFee(tx)` 现在返回默认目标的估算费用，
-不会读取 UTXO 或改写 `tx.fee`。调用时应已填入最终解锁脚本或等长占位数据。
+该估算为本地参考模型，不预测新交易流入、区块装箱碎片或 CPFP 祖先包排序，目标区块数不代表确认保证。生产广播仍由客户端构建并签名交易，然后提交 `POST /tx/broadcast`。
+Java 调用方可使用 `TxPool.estimateFee(targetBlocks, txSize)`；原 `estimateTxFee(tx)` 返回默认目标的估算费用，不会读取 UTXO 或改写 `tx.fee`（调用时应已填入最终解锁脚本或等长占位数据）。
 
 ### 监控面板
 
@@ -491,12 +491,11 @@ mvn clean package -Pdev-fast
 
 ### 测试覆盖
 
-- **区块链**：区块创建、脚本示例（P2PKH/P2SH/P2WPKH/P2WSH）
-- **QUIC 连接**：拥塞窗口、MTU 估算、流量控制、接收失败处理、帧排序
-- **P2P 网络**：Kademlia 路由表、P2P 服务、协议消息
-- **交易池**：RBF 手续费替换、费率与总手续费估算、拥堵边界、完整池采样、估算 API 参数校验
-- **消息广播**：P2P 消息广播与接收
-- **EVM**：完整 EVM 实现测试（教学用途，含 Gas 计算和 EIP 支持）
+- **区块链**：区块创建、共识重组、存储原子性与故障恢复（`ChainStateStoreIT`、`MultiNodeIT`）
+- **UDP 传输与中继**：拥塞窗口、MTU 估算、流量控制、接收失败处理、帧排序、三节点中继与故障注入恢复（`RelayNodeIT`）
+- **P2P 网络**：Kademlia 路由表、生产 P2P 服务、握手与协议安全
+- **交易池**：容量边界、RBF 手续费替换、费率与总手续费估算、估算 API 参数校验
+- **Web 安全**：Bearer Token 鉴权、只读/管理员权限隔离与请求体大小限制
 
 ---
 
@@ -515,11 +514,11 @@ target/bitcoin_java-0.0.1-SNAPSHOT.jar
 ### 运行
 
 ```bash
-# 默认配置（prod 环境）
+# 默认配置（local 环境）
 java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar
 
-# 指定环境
-java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar --spring.profiles.active=dev
+# 指定环境（prod 需要同时配置 NODE_IDENTITY_ENCRYPTION_KEY 与访问令牌，详见 docs/OPERATIONS.md）
+java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar --spring.profiles.active=prod
 
 # 自定义端口
 java -jar target/bitcoin_java-0.0.1-SNAPSHOT.jar --server.port=9090

@@ -45,19 +45,19 @@ class MultiNodeIT {
             a.awaitReady();
             b.awaitReady();
             assertEquals(401, a.raw("GET", "/node/info", false).statusCode());
-            assertEquals(401, a.raw("POST", "/chain/mingOneBlock", false).statusCode());
+            assertEquals(401, a.raw("POST", "/chain/mineOneBlock", false).statusCode());
             assertEquals(404, a.raw("GET", "/mock/sendMock", true).statusCode());
             assertEquals(200, a.raw("GET", "/actuator/prometheus", true).statusCode());
             assertEquals(413, a.chunkedOversizedTransaction().statusCode());
-            a.call("POST", "/chain/mingOneBlockByCount?count=4");
-            b.call("POST", "/chain/mingOneBlockByCount?count=2");
+            a.call("POST", "/chain/mineOneBlockByCount?count=4");
+            b.call("POST", "/chain/mineOneBlockByCount?count=2");
             assertNotEquals(a.info().path("tip").asText(), b.info().path("tip").asText());
             b.connect(a);
             b.call("POST", "/chain/sync/startHeadersFirst");
             awaitSameTip(a, b, 4);
             String identity = b.info().path("peerId").asText();
             b.kill();
-            a.call("POST", "/chain/mingOneBlockByCount?count=3");
+            a.call("POST", "/chain/mineOneBlockByCount?count=3");
             b.start();
             b.awaitReady();
             assertEquals(identity, b.info().path("peerId").asText());
@@ -87,8 +87,8 @@ class MultiNodeIT {
             JsonNode aFirst;
             JsonNode bFirst;
             try {
-                Future<JsonNode> aResult = miners.submit(() -> a.call("POST", "/chain/mingOneBlock"));
-                Future<JsonNode> bResult = miners.submit(() -> b.call("POST", "/chain/mingOneBlock"));
+                Future<JsonNode> aResult = miners.submit(() -> a.call("POST", "/chain/mineOneBlock"));
+                Future<JsonNode> bResult = miners.submit(() -> b.call("POST", "/chain/mineOneBlock"));
                 aFirst = aResult.get(60, TimeUnit.SECONDS);
                 bFirst = bResult.get(60, TimeUnit.SECONDS);
             } finally {
@@ -106,7 +106,7 @@ class MultiNodeIT {
             assertEquals(aFirstStored.path("chainWorkDecimal").asText(),
                     bFirstStored.path("chainWorkDecimal").asText());
 
-            JsonNode aSecond = a.call("POST", "/chain/mingOneBlock");
+            JsonNode aSecond = a.call("POST", "/chain/mineOneBlock");
             assertEquals(2, aSecond.path("height").asInt());
             JsonNode aSecondStored = a.call("GET", "/chain/getBlockByHash?hash=" + aSecond.path("hash").asText());
             assertTrue(new BigInteger(aSecondStored.path("chainWorkDecimal").asText())

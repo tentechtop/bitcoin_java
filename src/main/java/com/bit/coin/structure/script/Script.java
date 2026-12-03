@@ -454,33 +454,6 @@ public class Script {
         }
     }
 
-    // main 方法入口
-    public static void main(String[] args) throws IOException {
-        byte[] bytes2 = Base58.decode("J5JGY238f6TGBuscTBs5AQjDu6Jpau1mUaFYq89ty3GR");
-        log.info("公钥Hash{}", bytesToHex(bytes2));
-        byte[] bytes3 = Sha.applyRIPEMD160(Sha.applySHA256(bytes2));
-        log.info("解锁脚本{}", bytesToHex(bytes3));
-
-        Script p2pkhLockingScript = new Script();
-        p2pkhLockingScript.addOpCode(Script.OP_DUP);         // 0x76
-        p2pkhLockingScript.addOpCode(Script.OP_HASH160);     // 0xa9
-        p2pkhLockingScript.addData(bytes3);             // 20字节公钥哈希
-        p2pkhLockingScript.addOpCode(Script.OP_EQUALVERIFY); // 0x88
-        p2pkhLockingScript.addOpCode(Script.OP_CHECKSIG);    // 0xac
-
-        String string = p2pkhLockingScript.toString();
-        log.info("打印脚本{}", string);
-        log.info("获取脚本大小{}", p2pkhLockingScript.getSize());
-        log.info("toHex{}", p2pkhLockingScript.toHex());
-        Script script = fromHex("76a91460c275b1ff20de69f3099596fa75a0a7fd439e2c88ac");
-        log.info("fromHex{}", script.toHex());
-        byte[] serialize = p2pkhLockingScript.serialize();
-        log.info("serialize{}", bytesToHex(serialize));
-        Script deserialize = deserialize(hexToBytes("76a91460c275b1ff20de69f3099596fa75a0a7fd439e2c88ac"));
-        log.info("fromHex{}", deserialize.toHex());
-
-    }
-
     /**
      * 获取签名类型（仅适用于P2PKH解锁脚本）
      * 签名类型是65字节签名数据的最后1字节（哈希类型：SIGHASH_ALL/SIGHASH_NONE等）

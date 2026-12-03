@@ -14,6 +14,11 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
@@ -285,5 +290,25 @@ public class UTXO {
 
     public boolean isSpendable() {
         return UTXOStatusResolver.isSpendable(status);
+    }
+
+    /**
+     * 从原始 UTXO 列表中过滤掉指定集合（例如交易池中已占用的输出）。
+     */
+    public static List<UTXO> filterExclude(List<UTXO> originalUtxos, List<UTXO> excludedUtxos) {
+        if (originalUtxos == null || originalUtxos.isEmpty()) {
+            return new ArrayList<>();
+        }
+        if (excludedUtxos == null || excludedUtxos.isEmpty()) {
+            return new ArrayList<>(originalUtxos);
+        }
+        Set<String> excludedKeys = excludedUtxos.stream()
+                .filter(Objects::nonNull)
+                .map(UTXO::getKeyStr)
+                .collect(Collectors.toSet());
+        return originalUtxos.stream()
+                .filter(Objects::nonNull)
+                .filter(utxo -> !excludedKeys.contains(utxo.getKeyStr()))
+                .collect(Collectors.toList());
     }
 }

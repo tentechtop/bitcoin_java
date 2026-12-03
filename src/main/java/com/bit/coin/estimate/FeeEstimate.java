@@ -4,6 +4,7 @@ import com.bit.coin.structure.tx.Transaction;
 import com.bit.coin.structure.tx.TransactionValidator;
 import com.bit.coin.txpool.TxPoolStatusSnapshot;
 import com.bit.coin.txpool.TxPoolTransactionSnapshot;
+import org.springframework.stereotype.Component;
 
 import java.math.BigInteger;
 import java.util.ArrayDeque;
@@ -15,6 +16,7 @@ import java.util.List;
  * 使用本项目完整序列化字节（含 txId），与内存池中继和打包的计费口径一致。
  * 这是静态积压模型，不预测新交易流入，也不模拟祖先交易包的 CPFP 排序。
  */
+@Component
 public final class FeeEstimate {
 
     public static final long MIN_RELAY_FEE_RATE = 1L;  // 本地中继和估费使用的最低费率，单位为聪/字节
@@ -24,9 +26,9 @@ public final class FeeEstimate {
     private static final int MAX_CONFIRMATION_SAMPLES = 10_000;  // 确认样本数超出上限时淘汰最旧记录
     private static final int MIN_CONFIRMATION_SAMPLES = 5;  // 目标窗口内样本不足此数时退回最低费率
 
-    private static final Deque<ConfirmationSample> CONFIRMATION_SAMPLES = new ArrayDeque<>();
+    private final Deque<ConfirmationSample> confirmationSamples = new ArrayDeque<>();
 
-    private FeeEstimate() {}
+    public FeeEstimate() {}
 
     public record Estimate(
             int targetBlocks,
@@ -43,41 +45,41 @@ public final class FeeEstimate {
     private record ConfirmationSample(int delayBlocks, long feeRate, int blockHeight) {}
 
     /** 交易池中观察到的交易在主链上确认时，记录其确认样本。 */
-    public static synchronized void recordConfirmed(int arrivalHeight, int confirmedHeight, long fee, long size) {
+    public synchronized void recordConfirmed(int arrivalHeight, int confirmedHeight, long fee, long size) {
         if (arrivalHeight < 0 || confirmedHeight <= arrivalHeight || size <= 0
                 || size > TransactionValidator.MAX_TRANSACTION_BYTES || !TransactionValidator.moneyRange(fee)) {
             return;
         }
         long feeRate = fee == 0 ? 0 : fee / size + (fee % size == 0 ? 0 : 1);
         feeRate = Math.max(MIN_RELAY_FEE_RATE, feeRate);
-        CONFIRMATION_SAMPLES.addLast(new ConfirmationSample(confirmedHeight - arrivalHeight, feeRate, confirmedHeight));
-        while (CONFIRMATION_SAMPLES.size() > MAX_CONFIRMATION_SAMPLES) {
-            CONFIRMATION_SAMPLES.removeFirst();
+        confirmationSamples.addLast(new ConfirmationSample(confirmedHeight - arrivalHeight, feeRate, confirmedHeight));
+        while (confirmationSamples.size() > MAX_CONFIRMATION_SAMPLES) {
+            confirmationSamples.removeFirst();
         }
     }
 
     /** 移除已断开分支的观测样本，并清理过期的确认记录。 */
-    public static synchronized void reorg(int forkHeight, int currentHeight) {
-        CONFIRMATION_SAMPLES.removeIf(sample -> sample.blockHeight() > forkHeight);
+    public synchronized void reorg(int forkHeight, int currentHeight) {
+        confirmationSamples.removeIf(sample -> sample.blockHeight() > forkHeight);
         prune(currentHeight);
     }
 
-    public static synchronized void advanceHeight(int currentHeight) {
+    public synchronized void advanceHeight(int currentHeight) {
         prune(currentHeight);
     }
 
-    private static void prune(int currentHeight) {
+    private void prune(int currentHeight) {
         int oldestHeight = Math.max(0, currentHeight - MAX_TARGET_BLOCKS);
-        CONFIRMATION_SAMPLES.removeIf(sample -> sample.blockHeight() < oldestHeight);
+        confirmationSamples.removeIf(sample -> sample.blockHeight() < oldestHeight);
     }
 
-    public static synchronized int confirmationSampleCount() {
-        return CONFIRMATION_SAMPLES.size();
+    public synchronized int confirmationSampleCount() {
+        return confirmationSamples.size();
     }
 
     /** 取在目标块数内确认的样本费率中位数，单位为聪/字节。 */
-    private static synchronized long historicalFeeRate(int targetBlocks) {
-        List<Long> qualifiedRates = CONFIRMATION_SAMPLES.stream()
+    private synchronized long historicalFeeRate(int targetBlocks) {
+        List<Long> qualifiedRates = confirmationSamples.stream()
                 .filter(sample -> sample.delayBlocks() <= targetBlocks)
                 .map(ConfirmationSample::feeRate)
                 .sorted()
@@ -90,13 +92,13 @@ public final class FeeEstimate {
     }
 
     /** 结合池内积压和近期确认费率，估算指定字节数交易的总费用。 */
-    public static Estimate estimate(TxPoolStatusSnapshot snapshot, int targetBlocks, long txSize) {
+    public Estimate estimate(TxPoolStatusSnapshot snapshot, int targetBlocks, long txSize) {
         validateRequest(targetBlocks, txSize);
         return estimate(snapshot, samples(snapshot), targetBlocks, txSize);
     }
 
     /** 三档使用同一个快照，避免池状态变化导致档位之间出现倒挂。 */
-    public static List<Estimate> recommended(TxPoolStatusSnapshot snapshot, long txSize) {
+    public List<Estimate> recommended(TxPoolStatusSnapshot snapshot, long txSize) {
         validateRequest(DEFAULT_TARGET_BLOCKS, txSize);
         List<TxPoolTransactionSnapshot> samples = samples(snapshot);
         return List.of(estimate(snapshot, samples, 1, txSize),
@@ -138,7 +140,7 @@ public final class FeeEstimate {
                 .toList();
     }
 
-    private static Estimate estimate(TxPoolStatusSnapshot snapshot, List<TxPoolTransactionSnapshot> samples,
+    private Estimate estimate(TxPoolStatusSnapshot snapshot, List<TxPoolTransactionSnapshot> samples,
             int targetBlocks, long txSize) {
         long mempoolBytes = samples.stream().mapToLong(TxPoolTransactionSnapshot::size).sum();
         // 给待提交交易留出空间，再找到目标窗口中第一个放不下的费率档位。

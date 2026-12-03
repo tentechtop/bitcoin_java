@@ -2,6 +2,7 @@ package com.bit.coin.p2p.production;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.InetSocketAddress;
@@ -24,19 +25,30 @@ public class P2PTransferErrorTracker {
     private final ConcurrentHashMap<String, CountEntry> counts = new ConcurrentHashMap<>();
     private final AtomicLong countSequence = new AtomicLong();
     private final int perKeyLimit;
+    private final P2PTransferErrorEvents errorEvents;
     private AutoCloseable subscription;
 
+    @Autowired
+    public P2PTransferErrorTracker(P2PTransferErrorEvents errorEvents) {
+        this(DEFAULT_PER_KEY_LIMIT, errorEvents);
+    }
+
     public P2PTransferErrorTracker() {
-        this(DEFAULT_PER_KEY_LIMIT);
+        this(DEFAULT_PER_KEY_LIMIT, new P2PTransferErrorEvents());
     }
 
     P2PTransferErrorTracker(int perKeyLimit) {
+        this(perKeyLimit, new P2PTransferErrorEvents());
+    }
+
+    P2PTransferErrorTracker(int perKeyLimit, P2PTransferErrorEvents errorEvents) {
         this.perKeyLimit = Math.max(1, perKeyLimit);
+        this.errorEvents = errorEvents == null ? new P2PTransferErrorEvents() : errorEvents;
     }
 
     @PostConstruct
     public void subscribeToTransportEvents() {
-        subscription = P2PTransferErrorEvents.subscribe(this::record);
+        subscription = errorEvents.subscribe(this::record);
     }
 
     @PreDestroy

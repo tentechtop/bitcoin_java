@@ -4,6 +4,7 @@ import com.bit.coin.blockchain.BlockChainServiceImpl;
 import com.bit.coin.blockchain.ChainTipSnapshot;
 import com.bit.coin.blockchain.Landmark;
 import com.bit.coin.database.rocksDb.RocksDb;
+import com.bit.coin.p2p.conn.QuicConnectionManager;
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.p2p.peer.Peer;
 import com.bit.coin.p2p.protocol.P2PMessage;
@@ -52,7 +53,6 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.sendRequest;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -97,6 +97,9 @@ public class NetServiceImpl implements NetService {
 
     @Autowired
     private BlockChainServiceImpl blockChainService;
+
+    @Autowired
+    private QuicConnectionManager connectionManager;
 
     private final AtomicBoolean syncRunning = new AtomicBoolean(false);
     private final AtomicInteger peerCursor = new AtomicInteger(0);
@@ -697,7 +700,7 @@ public class NetServiceImpl implements NetService {
     }
 
     P2PMessage sendSyncRequest(String peerId, ProtocolEnum protocol, byte[] request, int timeoutMillis) {
-        return sendRequest(peerId, protocol, request, timeoutMillis);
+        return connectionManager.sendRequest(peerId, protocol, request, timeoutMillis);
     }
 
     private Landmark queryCommonAncestor(List<Peer> peers, int maxAncestorHeight) {

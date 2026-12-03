@@ -1,5 +1,6 @@
 package com.bit.coin.p2p.protocol;
 
+import com.bit.coin.p2p.conn.QuicConnectionManager;
 import com.bit.coin.p2p.kad.RoutingTable;
 import com.bit.coin.blockchain.BlockChainServiceImpl;
 import com.bit.coin.blockchain.ChainTipSnapshot;
@@ -16,7 +17,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import static com.bit.coin.p2p.conn.QuicConnectionManager.staticSendData;
 import static com.bit.coin.utils.SerializeUtils.bytesToHex;
 
 @Slf4j
@@ -31,6 +31,8 @@ public class SmartUpdateService {
     private BlockChainServiceImpl blockChainService;
     @org.springframework.beans.factory.annotation.Autowired
     private com.bit.coin.config.SystemConfig systemConfig;
+    @org.springframework.beans.factory.annotation.Autowired
+    private QuicConnectionManager connectionManager;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "smart-update-announcer");
         thread.setDaemon(true);
@@ -62,7 +64,7 @@ public class SmartUpdateService {
             return;
         }
         byte[] payload = NodeStatusPayload.fromTip(tip, reason).serialize();
-        staticSendData(peerId, ProtocolEnum.P2P_Node_Status, payload, 3_000);
+        connectionManager.sendSerializedRequest(peerId, ProtocolEnum.P2P_Node_Status, payload, 3_000);
     }
 
     public void announceCurrentState(int reason) {
@@ -76,7 +78,8 @@ public class SmartUpdateService {
             if (peer == null || peer.getId() == null) {
                 continue;
             }
-            staticSendData(bytesToHex(peer.getId()), ProtocolEnum.P2P_Node_Status, payload, 3_000);
+            connectionManager.sendSerializedRequest(bytesToHex(peer.getId()), ProtocolEnum.P2P_Node_Status, payload,
+                    3_000);
         }
         log.debug("Announced node state: reason={}, height={}, peers={}", reason, tip.height(), peers.size());
     }

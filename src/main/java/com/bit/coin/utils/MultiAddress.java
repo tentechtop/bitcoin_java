@@ -261,29 +261,4 @@ public class MultiAddress {
                 ", rawAddress='" + rawAddress + '\'' +
                 '}';
     }
-
-    // ======================== 测试示例 ========================
-    public static void main(String[] args) {
-        // 方式1：通过原始地址解析（任意Base58编码32字节公钥）
-        String rawAddr = "/ip4/101.35.87.31/tcp/5002/p2p/B3ouHNKzVqwd6U15KTM2patf5ChJdYhwi3oPVqvr6tPf";
-        MultiAddress addr1 = new MultiAddress(rawAddr);
-        System.out.println("解析结果：" + addr1);
-        System.out.println("原始地址还原：" + addr1.toRawAddress());
-
-        // 方式2：静态parse方法（测试不同节点ID）
-        String udpAddr = "/ip4/192.168.1.1/udp/8080/p2p/B3ouHNKzVqwd6U15KTM2patf5ChJdYhwi3oPVqvr6tPf";
-        MultiAddress addr2 = MultiAddress.parse(udpAddr);
-        System.out.println("\nUDP地址解析：" + addr2);
-        System.out.println("协议类型：" + addr2.getProtocol());
-
-        // 方式3：手动构建地址
-        MultiAddress addr3 = MultiAddress.build(
-                "ip4",
-                "10.0.0.1",
-                Protocol.QUIC,
-                9090,
-                "B3ouHNKzVqwd6U15KTM2patf5ChJdYhwi3oPVqvr6tPf");
-        System.out.println("\n手动构建地址：" + addr3);
-        System.out.println("构建后的原始地址：" + addr3.toRawAddress());
-    }
 }
